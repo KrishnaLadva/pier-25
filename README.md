@@ -12,6 +12,17 @@ npm run lint       # Validates Firestore rules and JS/MJS syntax
 node --test *.test.mjs
 ```
 
+## Production Deployment (Render)
+
+The production web service is deployed on Render and was confirmed live on December 4, 2026:
+
+- **Site:** https://pier-25.onrender.com/
+- **Source:** `main` branch of this repository
+- **Build command:** `bun install --frozen-lockfile && bun run build`
+- **Start command:** `bun run start`
+
+The website can load without optional service credentials, but integrations that depend on them will be unavailable or limited until configured. Add production secrets in **Render Dashboard → Pier 25 → Environment**; never commit secret values to GitHub. Configure the keys required for the features you intend to use, such as `GEMINI_API_KEY` for Gemini AI, `AUTH_SECRET` for authentication, the `SQL_*` database settings for SQL-backed storage, and Razorpay credentials for payment checkout. Keep `RAZORPAY_ENABLE_LIVE=false` until the merchant is activated and live payments have been deliberately enabled. After changing environment variables, redeploy the service if Render does not deploy automatically.
+
 ---
 
 ## Testing Razorpay Integration (Test Mode)
