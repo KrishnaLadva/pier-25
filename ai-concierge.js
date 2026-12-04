@@ -1,7 +1,30 @@
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import { formatINR, getEffectiveItemPrice } from './cart-checkout.js';
-import { buildTableMenuUrl, parseScannedQrPayload } from './qr-tools.js';
+import { PUBLIC_SITE_URL, buildTableMenuUrl, parseScannedQrPayload, sanitizeMenuOrigin } from './qr-tools.js';
+import {
+  PHOTO_SAFETY_DISCLAIMER,
+  formatPhotoFileSize,
+  validatePhotoFileMeta,
+} from './food-photo-matching.js';
+import { createLiveVoiceController } from './live-voice-client.js';
+
+function escapeHtml(value = '') {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function inferMimeFromFile(file) {
+  if (file?.type) return file.type;
+  const name = String(file?.name || '').toLowerCase();
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webp')) return 'image/webp';
+  return '';
+}
 
 function getDishPriceLabel(dish) {
   const eff = getEffectiveItemPrice(dish);
@@ -12,8 +35,10 @@ function getDishPriceLabel(dish) {
 export function createAiConciergeController({
   apiFetch,
   getMenuItems,
+  getSessionToken,
   onOpenDish,
   onAddToCart,
+  onCompareDishes,
   onTableQrScanned,
 }) {
   const drawer = document.querySelector('#ai-drawer');
@@ -33,6 +58,9 @@ export function createAiConciergeController({
   const visualForm = document.querySelector('#ai-visual-form');
   const visualFileInput = document.querySelector('#ai-visual-file');
   const visualPreviewEl = document.querySelector('#ai-visual-preview');
+  const visualStatusEl = document.querySelector('#ai-visual-status');
+  const visualAnalyzeBtn = document.querySelector('#ai-visual-analyze-btn');
+  const visualClearBtn = document.querySelector('#ai-visual-clear-btn');
   const visualResultsEl = document.querySelector('#ai-visual-results');
   const visualSampleBtns = document.querySelectorAll('[data-visual-sample]');
 
@@ -53,11 +81,21 @@ export function createAiConciergeController({
   const qrStatusEl = document.querySelector('#qr-scanner-status');
 
   let chatHistory = [];
-  let selectedImageBase64 = '';
+  let selectedPhotoPayload = null;
+  let isAnalyzingPhoto = false;
   let cameraStream = null;
   let scanFrameTimer = null;
   let isCameraScanning = false;
   let isProcessingQrCheckin = false;
+  const liveVoice = createLiveVoiceController({
+    apiFetch,
+    getMenuItems,
+    getSessionToken,
+    onOpenDish,
+    onAddToCart,
+    onCompareDishes,
+  });
+  const chatSwitchVoiceBtn = document.querySelector('#chat-switch-voice-btn');
 
   function setActiveTableSeat(tableLabel = '') {
     if (!visualActiveSeatEl) return;
@@ -255,7 +293,7 @@ export function createAiConciergeController({
   qrDemoScanBtn?.addEventListener('click', async () => {
     setQrStatus('Scanning live Table 05 QR code...', 'info');
     try {
-      const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost:3000';
+      const origin = sanitizeMenuOrigin(typeof window !== 'undefined' ? window.location?.origin : PUBLIC_SITE_URL);
       const targetUrl = buildTableMenuUrl({ origin, tableLabel: 'Table 05', orderType: 'dine_in' });
       const dataUrl = await QRCode.toDataURL(targetUrl, { width: 320, margin: 2 });
       const decoded = await decodeImageDataUrl(dataUrl);
@@ -282,6 +320,7 @@ export function createAiConciergeController({
 
   function closeDrawer() {
     closeQrOverlay();
+    liveVoice.stopSession();
     if (!drawer) return;
     drawer.hidden = true;
     drawer.setAttribute('aria-hidden', 'true');
@@ -291,6 +330,11 @@ export function createAiConciergeController({
   }
 
   function switchTab(tabName) {
+    if (tabName !== 'voice') {
+      liveVoice.stopSession();
+    } else {
+      liveVoice.refreshCapabilities?.({ silent: false });
+    }
     tabBtns.forEach((btn) => {
       const active = btn.getAttribute('data-ai-tab') === tabName;
       btn.classList.toggle('active', active);
@@ -448,76 +492,347 @@ export function createAiConciergeController({
     }
   });
 
-  function setVisualPreview(dataUrl) {
-    selectedImageBase64 = dataUrl;
+  function setVisualStatus(text = '', tone = 'info') {
+    if (!visualStatusEl) return;
+    visualStatusEl.textContent = text;
+    visualStatusEl.className = text ? `form-status ${tone}` : 'form-status';
+  }
+
+  function clearSelectedPhoto({ keepStatus = false } = {}) {
+    selectedPhotoPayload = null;
+    if (visualFileInput) visualFileInput.value = '';
     if (visualPreviewEl) {
-      visualPreviewEl.innerHTML = `<img src="${dataUrl}" alt="Selected dish for visual search">`;
+      visualPreviewEl.innerHTML = '';
+      visualPreviewEl.hidden = true;
+    }
+    if (visualAnalyzeBtn) {
+      visualAnalyzeBtn.disabled = true;
+      visualAnalyzeBtn.textContent = 'Analyse Photo';
+    }
+    if (visualClearBtn) visualClearBtn.hidden = true;
+    if (visualResultsEl) visualResultsEl.innerHTML = '';
+    if (!keepStatus) setVisualStatus('');
+  }
+
+  function setVisualPreview({ dataUrl, mimeType, fileName = 'dish-photo', byteLength = 0 }) {
+    selectedPhotoPayload = {
+      base64DataUrl: dataUrl,
+      mimeType,
+      fileName,
+      byteLength,
+    };
+    if (visualPreviewEl) {
+      visualPreviewEl.innerHTML = `
+        <img src="${escapeHtml(dataUrl)}" alt="Local preview of ${escapeHtml(fileName)}">
+        <div class="ai-visual-preview-meta">
+          <span><strong>${escapeHtml(fileName)}</strong> · ${escapeHtml(mimeType)} · ${escapeHtml(formatPhotoFileSize(byteLength))}</span>
+          <span>Local preview only — click <strong>Analyse Photo</strong> to match against the menu.</span>
+        </div>
+      `;
       visualPreviewEl.hidden = false;
     }
+    if (visualAnalyzeBtn) {
+      visualAnalyzeBtn.disabled = false;
+      visualAnalyzeBtn.textContent = 'Analyse Photo';
+    }
+    if (visualClearBtn) visualClearBtn.hidden = false;
+    if (visualResultsEl) visualResultsEl.innerHTML = '';
+    setVisualStatus('Preview ready. Click Analyse Photo when ready to search the menu.', 'info');
+  }
+
+  function renderVisualMatchCards(res) {
+    if (!visualResultsEl) return;
+    visualResultsEl.innerHTML = '';
+    const menuMap = new Map((getMenuItems() || []).map((m) => [m.id, m]));
+    const categories = Array.isArray(res.likelyCategories) ? res.likelyCategories : [];
+
+    const summaryBox = document.createElement('div');
+    summaryBox.className = 'ai-vision-card';
+
+    const title = res.status === 'non_food'
+      ? 'Not a Food or Drink Photo'
+      : res.status === 'unclear'
+        ? 'Photo Too Unclear to Match'
+        : res.status === 'no_match'
+          ? 'No Suitable Menu Matches Found'
+          : res.status === 'sold_out_only'
+            ? 'Closest Menu Matches Are Currently Sold Out'
+            : 'Possible Menu Matches';
+
+    summaryBox.innerHTML = `
+      <div class="ai-vision-head">
+        <h4>${escapeHtml(title)}</h4>
+        <span class="ai-match-badge">Visual Guidance Only</span>
+      </div>
+      ${
+        categories.length
+          ? `<div class="ai-category-chips">${categories.map((c) => `<span class="ai-cat-chip">${escapeHtml(c)}</span>`).join('')}</div>`
+          : ''
+      }
+      ${res.visualSummary ? `<p class="ai-vision-summary">${escapeHtml(res.visualSummary)}</p>` : ''}
+      ${res.noMatchReason ? `<p class="ai-vision-empty-reason">${escapeHtml(res.noMatchReason)}</p>` : ''}
+    `;
+    visualResultsEl.appendChild(summaryBox);
+
+    const matches = Array.isArray(res.matches) ? res.matches.slice(0, 3) : [];
+    if (matches.length > 0) {
+      const list = document.createElement('div');
+      list.className = 'ai-match-list';
+
+      for (const match of matches) {
+        const liveDish = menuMap.get(match.itemId);
+        const priceLabel = match.effectivePrice !== null && match.effectivePrice !== undefined
+          ? formatINR(match.effectivePrice)
+          : 'Price Pending';
+        const showStrike =
+          match.price !== null &&
+          match.price !== undefined &&
+          match.effectivePrice !== null &&
+          Number(match.effectivePrice) < Number(match.price);
+
+        const availClass = !match.available
+          ? 'is-soldout'
+          : match.stockStatus === 'low_stock'
+            ? 'is-low'
+            : match.isOrderable
+              ? 'is-available'
+              : 'is-pending';
+
+        const verifiedDietLabel = match.dietaryType === 'non-veg' ? 'Non-Veg (Menu)' : 'Veg (Menu)';
+        const verifiedTags = [...(match.dietaryTags || [])].slice(0, 3);
+
+        const card = document.createElement('article');
+        card.className = 'ai-match-card';
+        card.setAttribute('data-match-id', match.itemId);
+        card.innerHTML = `
+          <div class="ai-match-top">
+            <img src="${escapeHtml(liveDish?.imageUrl || match.imageUrl)}" alt="${escapeHtml(match.name)}">
+            <div class="ai-match-info">
+              <div class="ai-match-title-row">
+                <strong>${escapeHtml(match.name)}</strong>
+                <span class="ai-avail-pill ${availClass}">${escapeHtml(match.availabilityLabel || 'Available')}</span>
+              </div>
+              <div class="ai-match-subrow tabular-nums">
+                <span class="ai-match-price">${escapeHtml(priceLabel)}${showStrike ? ` <del>${escapeHtml(formatINR(match.price))}</del>` : ''}</span>
+                <span>· ${escapeHtml(match.subcategory || match.category)}</span>
+                <span>· ${escapeHtml(verifiedDietLabel)}</span>
+              </div>
+              ${
+                verifiedTags.length
+                  ? `<div class="ai-match-tags">${verifiedTags.map((t) => `<span>${escapeHtml(t)}</span>`).join('')}</div>`
+                  : ''
+              }
+            </div>
+          </div>
+          <p class="ai-match-reason"><strong>Why it may match:</strong> ${escapeHtml(match.matchReason)}</p>
+        `;
+
+        const actions = document.createElement('div');
+        actions.className = 'ai-mini-actions';
+
+        const inspectBtn = document.createElement('button');
+        inspectBtn.type = 'button';
+        inspectBtn.className = 'btn-outline-sm';
+        inspectBtn.textContent = match.hasCustomisations ? 'Inspect & Customise' : 'Inspect Dish';
+        inspectBtn.setAttribute('data-match-inspect', match.itemId);
+        inspectBtn.addEventListener('click', () => onOpenDish(match.itemId));
+
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'btn-gold-sm';
+        addBtn.setAttribute('data-match-add', match.itemId);
+
+        if (match.isOrderable) {
+          addBtn.textContent = '+ Add to Cart';
+          addBtn.addEventListener('click', () => {
+            if (liveDish) {
+              onAddToCart(liveDish);
+            } else {
+              onOpenDish(match.itemId);
+            }
+          });
+        } else {
+          addBtn.textContent = !match.available ? 'Sold Out' : 'Price Pending';
+          addBtn.disabled = true;
+        }
+
+        actions.append(inspectBtn, addBtn);
+        card.appendChild(actions);
+        list.appendChild(card);
+      }
+
+      visualResultsEl.appendChild(list);
+    }
+
+    const disclaimerEl = document.createElement('p');
+    disclaimerEl.className = 'ai-photo-disclaimer';
+    disclaimerEl.textContent = res.disclaimer || PHOTO_SAFETY_DISCLAIMER;
+    visualResultsEl.appendChild(disclaimerEl);
   }
 
   visualFileInput?.addEventListener('change', () => {
     const file = visualFileInput.files?.[0];
-    if (!file) return;
+    if (!file) {
+      clearSelectedPhoto();
+      return;
+    }
+    const mimeType = inferMimeFromFile(file);
+    const metaCheck = validatePhotoFileMeta({
+      mimeType,
+      byteLength: file.size,
+      fileName: file.name,
+    });
+    if (!metaCheck.valid) {
+      clearSelectedPhoto({ keepStatus: true });
+      setVisualStatus(metaCheck.error, 'error');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') setVisualPreview(reader.result);
+      if (typeof reader.result === 'string') {
+        setVisualPreview({
+          dataUrl: reader.result,
+          mimeType: metaCheck.mimeType,
+          fileName: file.name,
+          byteLength: metaCheck.byteLength,
+        });
+      }
+    };
+    reader.onerror = () => {
+      clearSelectedPhoto({ keepStatus: true });
+      setVisualStatus('Unable to read the selected image file.', 'error');
     };
     reader.readAsDataURL(file);
+  });
+
+  visualClearBtn?.addEventListener('click', () => {
+    clearSelectedPhoto();
   });
 
   visualSampleBtns.forEach((btn) => {
     btn.addEventListener('click', async () => {
       const src = btn.getAttribute('data-visual-sample');
       if (!src) return;
+      const sampleName = src.split('/').pop() || 'sample-dish.jpg';
       try {
         const resp = await fetch(src);
+        if (!resp.ok) throw new Error('Unable to load sample image.');
         const blob = await resp.blob();
+        const mime = blob.type || 'image/jpeg';
+        const metaCheck = validatePhotoFileMeta({
+          mimeType: mime,
+          byteLength: blob.size,
+          fileName: sampleName,
+        });
+        if (!metaCheck.valid) {
+          setVisualStatus(metaCheck.error, 'error');
+          return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
-          if (typeof reader.result === 'string') setVisualPreview(reader.result);
+          if (typeof reader.result === 'string') {
+            setVisualPreview({
+              dataUrl: reader.result,
+              mimeType: metaCheck.mimeType,
+              fileName: sampleName,
+              byteLength: metaCheck.byteLength,
+            });
+          }
         };
         reader.readAsDataURL(blob);
       } catch {
-        if (visualResultsEl) {
-          visualResultsEl.innerHTML = '<p class="form-status error">Unable to load sample image.</p>';
-        }
+        setVisualStatus('Unable to load sample dish photo.', 'error');
       }
     });
   });
 
   visualForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!visualResultsEl) return;
-    if (!selectedImageBase64) {
-      visualResultsEl.innerHTML = '<p class="form-status error">Upload a food photo or pick a sample dish first.</p>';
+    if (!visualResultsEl || isAnalyzingPhoto) return;
+    if (!selectedPhotoPayload?.base64DataUrl) {
+      setVisualStatus('Choose a valid JPEG, PNG, or WebP food photo first.', 'error');
       return;
     }
-    visualResultsEl.innerHTML = '<p class="ai-loading-text">Analyzing dish ingredients & flavor profile...</p>';
+
+    isAnalyzingPhoto = true;
+    if (visualAnalyzeBtn) {
+      visualAnalyzeBtn.disabled = true;
+      visualAnalyzeBtn.textContent = 'Analysing Photo...';
+    }
+    if (visualClearBtn) visualClearBtn.disabled = true;
+    setVisualStatus('Analysing food photo against the live Pier 25 menu...', 'info');
+    visualResultsEl.innerHTML = '<p class="ai-loading-text">Identifying possible food categories and menu matches...</p>';
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 28000);
+
     try {
       const res = await apiFetch('/api/ai/visual-search', {
         method: 'POST',
-        body: JSON.stringify({ imageBase64: selectedImageBase64 }),
+        signal: controller.signal,
+        body: JSON.stringify({
+          imageBase64: selectedPhotoPayload.base64DataUrl,
+          mimeType: selectedPhotoPayload.mimeType,
+        }),
       });
-      visualResultsEl.innerHTML = `
-        <div class="ai-vision-card">
-          <h4>Detected: ${res.detectedDish}</h4>
-          <p><strong>Flavor Profile:</strong> ${res.flavorProfile}</p>
-          <p><strong>Visible Ingredients:</strong> ${(res.estimatedIngredients || []).join(', ')}</p>
-          <p>${res.matchExplanation}</p>
-        </div>
-      `;
-      renderDishChips(visualResultsEl, res.matchedIds || []);
+      setVisualStatus('Analysis complete. Photo was not stored.', 'success');
+      renderVisualMatchCards(res);
+      visualResultsEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
-      visualResultsEl.innerHTML = `<p class="form-status error">${err.message}</p>`;
+      let friendlyMsg = err?.message || 'Unable to analyse this photo right now.';
+      let heading = 'Unable to Analyse Photo';
+      if (err?.name === 'AbortError' || err?.status === 504) {
+        heading = 'Analysis Timed Out';
+        friendlyMsg = 'Food photo analysis timed out. Please try again with a clearer or smaller JPEG/PNG/WebP photo.';
+      } else if (err?.status === 503 || err?.code === 'AI_UNAVAILABLE') {
+        heading = 'Food Photo Matching Unavailable';
+        friendlyMsg = err?.message || 'Food photo matching is currently unavailable because AI is not configured on the server.';
+      } else if (err?.status === 429 || err?.code === 'RATE_LIMITED') {
+        heading = 'Too Many Requests';
+      }
+      setVisualStatus(`${heading}. Photo was not stored.`, 'error');
+      visualResultsEl.innerHTML = `
+        <div class="ai-vision-card is-error">
+          <h4>${escapeHtml(heading)}</h4>
+          <p>${escapeHtml(friendlyMsg)}</p>
+        </div>
+        <p class="ai-photo-disclaimer">${escapeHtml(PHOTO_SAFETY_DISCLAIMER)}</p>
+      `;
+      visualResultsEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } finally {
+      window.clearTimeout(timer);
+      isAnalyzingPhoto = false;
+      if (visualAnalyzeBtn) {
+        visualAnalyzeBtn.disabled = !selectedPhotoPayload;
+        visualAnalyzeBtn.textContent = 'Analyse Photo';
+      }
+      if (visualClearBtn) visualClearBtn.disabled = false;
     }
   });
+
+  chatSwitchVoiceBtn?.addEventListener('click', () => switchTab('voice'));
 
   tabBtns.forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.getAttribute('data-ai-tab')));
   });
 
   closeBtn?.addEventListener('click', closeDrawer);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (qrOverlay && !qrOverlay.hidden) {
+      closeQrOverlay();
+      return;
+    }
+    if (drawer && !drawer.hidden) {
+      closeDrawer();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    closeQrOverlay();
+    liveVoice.stopSession();
+  });
 
   return {
     openDrawer,

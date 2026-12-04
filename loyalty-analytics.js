@@ -60,7 +60,9 @@ function toSafeMs(isoStr, fallbackMs) {
 
 function collectLoyaltyEvents(store, nowMs) {
   const users = (store?.users || []).filter((u) => u.role === 'customer');
-  const orders = (store?.orders || []).filter((o) => o.status !== 'cancelled');
+  const orders = (store?.orders || []).filter(
+    (o) => o.status !== 'cancelled' && (o.paymentMethod !== 'razorpay' || o.paymentStatus === 'paid')
+  );
   const reviews = store?.reviews || [];
 
   const liveEarnedByUser = new Map();
@@ -295,7 +297,9 @@ function groupByDimension(enrichedGuests, keyFn, orderedLabels = []) {
 }
 
 export function buildTopGuestDemographics(store, { segmentBy = 'tier', topLimit = 6 } = {}) {
-  const orders = (store?.orders || []).filter((o) => o.status !== 'cancelled');
+  const orders = (store?.orders || []).filter(
+    (o) => o.status !== 'cancelled' && (o.paymentMethod !== 'razorpay' || o.paymentStatus === 'paid')
+  );
   const spendByUser = new Map();
   for (const o of orders) {
     if (!o.userId) continue;

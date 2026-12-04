@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { validateBooking } from './booking.js';
 import { buildLowStockNotifications, evaluateInventoryStock } from './inventory-alerts.js';
 import {
@@ -10,17 +10,84 @@ import {
   isDailySpecialActive,
 } from './daily-specials.js';
 import {
+  DEFAULT_QR_TABLE_MAPPINGS,
   FLOOR_PLAN_TABLES,
+  PUBLIC_SITE_URL,
+  buildTableQrCodeId,
   findFloorPlanTableMeta,
+  normalizeQrCodeId,
   normalizeTableLabel,
+  parseScannedQrPayload,
+  resolveQrCodeToTable,
+  sanitizeMenuOrigin,
   tableLabelToId,
 } from './qr-tools.js';
 import { computeLoyaltyAnalytics } from './loyalty-analytics.js';
+import {
+  DEFAULT_DISH_STORIES,
+  DEFAULT_MEAL_PLANNER_SETTINGS,
+  DEFAULT_OCCASIONS,
+  normalizeMealPlannerSettings,
+  planTableMeal,
+  resolveDishStories,
+  resolveOccasionsWithMenu,
+} from './meal-planner.js';
+import {
+  createGatewayOrder,
+  createRazorpayClient,
+  getRazorpayConfig,
+  verifyCapturedPaymentFromGateway,
+} from './razorpay-service.mjs';
+import {
+  dispatchPaymentPhoneNotification,
+  extractPaymentDetails,
+  normalizePhoneNumber,
+} from './payment-notifier.mjs';
+import {
+  computeWhatGuestsAreSayingSummary,
+  validateOwnerTopicCorrection,
+} from './review-topics.js';
 
 export const OWNER_EMAIL = 'krishnaladva25@gmail.com';
-export const ORDER_STATUSES = ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'completed', 'cancelled'];
+export const PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'refund_pending', 'refunded'];
+export const KITCHEN_STATUSES = [
+  'awaiting_acceptance',
+  'accepted',
+  'preparing',
+  'ready',
+  'completed',
+  'cancelled',
+];
+export const ORDER_STATUSES = KITCHEN_STATUSES;
 export const RESERVATION_STATUSES = ['confirmed', 'seated', 'completed', 'cancelled'];
 export const STOCK_STATUSES = ['in_stock', 'low_stock', 'out_of_stock'];
+
+export function normalizePaymentStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  if (s === 'verified') return 'paid';
+  if (PAYMENT_STATUSES.includes(s)) return s;
+  return 'pending';
+}
+
+export function normalizeKitchenStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  if (s === 'confirmed') return 'awaiting_acceptance';
+  if (s === 'out_for_delivery') return 'ready';
+  if (KITCHEN_STATUSES.includes(s)) return s;
+  return 'awaiting_acceptance';
+}
+
+export function toPaise(rupees) {
+  const num = Number(rupees);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100);
+}
+
+export function fromPaise(paise) {
+  const n = Number(paise);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n) / 100;
+}
 
 export const FOOD_TAXONOMY = {
   Coffee: [
@@ -157,6 +224,10 @@ function makeCafeSeedItem({
   description,
   ingredients,
   dietaryTags,
+  price = null,
+  discountPrice = null,
+  comboPrice = null,
+  comboLabel = '',
   dietaryType = 'veg',
   prepMinutes = 5,
   calories = 180,
@@ -165,6 +236,7 @@ function makeCafeSeedItem({
   isRecommended = false,
   customisationOptions = [],
 }, now) {
+  const numericPrice = price !== null && price !== undefined && Number(price) > 0 ? Number(price) : null;
   return {
     id,
     name,
@@ -172,10 +244,10 @@ function makeCafeSeedItem({
     subcategory,
     showcaseSection,
     description,
-    price: null,
-    discountPrice: null,
-    comboPrice: null,
-    comboLabel: '',
+    price: numericPrice,
+    discountPrice: discountPrice !== null && discountPrice !== undefined && Number(discountPrice) > 0 ? Number(discountPrice) : null,
+    comboPrice: comboPrice !== null && comboPrice !== undefined && Number(comboPrice) > 0 ? Number(comboPrice) : null,
+    comboLabel: String(comboLabel || ''),
     dietaryType,
     imageUrl,
     ingredients,
@@ -183,8 +255,8 @@ function makeCafeSeedItem({
     customisationOptions,
     prepMinutes,
     calories,
-    available: true,
-    stockStatus: 'in_stock',
+    available: numericPrice !== null,
+    stockStatus: numericPrice !== null ? 'in_stock' : 'out_of_stock',
     isPopular: isBestseller,
     isBestseller,
     isNew: isNewArrival,
@@ -200,7 +272,7 @@ function makeCafeSeedItem({
 
 export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
   return [
-    // A. Coffee (18 subcategories) — prices intentionally null until owner enters INR prices
+    // A. Coffee (18 subcategories)
     makeCafeSeedItem({
       id: 'coffee-espresso',
       name: 'Espresso',
@@ -211,6 +283,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Concentrated single-origin Arabica extraction crowned with thick hazelnut-hued crema.',
       ingredients: ['Single-Origin Arabica Beans', 'Filtered Water'],
       dietaryTags: ['Vegan', 'Gluten-Free', 'Bestseller'],
+      price: 129,
       prepMinutes: 3,
       calories: 5,
       isBestseller: true,
@@ -230,6 +303,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Bold doppio pull delivering velvety body, roasted cacao intensity, and lingering caramel finish.',
       ingredients: ['Double Shot Arabica Espresso', 'Filtered Water'],
       dietaryTags: ['Vegan', 'Gluten-Free'],
+      price: 169,
       prepMinutes: 4,
       calories: 10,
       isRecommended: true,
@@ -247,6 +321,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Freshly pulled espresso lengthened with hot spring water for a clean, aromatic cup.',
       ingredients: ['Arabica Espresso', 'Steaming Hot Water'],
       dietaryTags: ['Vegan', 'Gluten-Free'],
+      price: 159,
       prepMinutes: 4,
       calories: 10,
       customisationOptions: COFFEE_HOT_CUSTOMISATIONS,
@@ -261,6 +336,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Equal parts rich espresso, steamed milk, and airy micro-foam dusted lightly with cocoa.',
       ingredients: ['Arabica Espresso', 'Steamed Whole Milk', 'Velvety Micro-Foam', 'Cocoa Dust'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 199,
+      comboPrice: 369,
+      comboLabel: 'Cappuccino + Classic Butter Croissant',
       prepMinutes: 5,
       calories: 140,
       isBestseller: true,
@@ -277,6 +355,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Silky steamed milk poured through balanced espresso shots with classic rosetta latte art.',
       ingredients: ['Arabica Espresso', 'Steamed Farm Milk'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 209,
+      comboPrice: 379,
+      comboLabel: 'Café Latte + Almond Croissant',
       prepMinutes: 5,
       calories: 170,
       isBestseller: true,
@@ -293,6 +374,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Double ristretto married with glossy micro-textured milk for an espresso-forward pour.',
       ingredients: ['Double Ristretto', 'Silky Micro-Foam Milk'],
       dietaryTags: ['Vegetarian'],
+      price: 219,
       prepMinutes: 5,
       calories: 130,
       isNewArrival: true,
@@ -308,6 +390,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Dark Belgian chocolate ganache melted into espresso and finished with steamed milk.',
       ingredients: ['Arabica Espresso', 'Dark Chocolate Ganache', 'Steamed Milk', 'Cocoa Drizzle'],
       dietaryTags: ['Vegetarian'],
+      price: 239,
       prepMinutes: 6,
       calories: 240,
       isRecommended: true,
@@ -323,6 +406,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Traditional Italian espresso marked gently with a spoonful of sweet steamed milk foam.',
       ingredients: ['Arabica Espresso', 'Steamed Milk Foam'],
       dietaryTags: ['Vegetarian'],
+      price: 179,
       prepMinutes: 4,
       calories: 40,
       customisationOptions: COFFEE_HOT_CUSTOMISATIONS,
@@ -337,6 +421,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Vanilla-infused steamed milk layered beneath espresso and ribbons of burnt-sugar caramel.',
       ingredients: ['Arabica Espresso', 'Madagascar Vanilla', 'Steamed Milk', 'Salted Caramel Drizzle'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 269,
+      comboPrice: 439,
+      comboLabel: 'Caramel Macchiato + Chocolate Croissant',
       prepMinutes: 6,
       calories: 230,
       isBestseller: true,
@@ -353,6 +440,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Creamy espresso latte perfumed with house-steeped Madagascar vanilla bean syrup.',
       ingredients: ['Arabica Espresso', 'Steamed Milk', 'Madagascar Vanilla Bean Syrup'],
       dietaryTags: ['Vegetarian'],
+      price: 239,
       prepMinutes: 5,
       calories: 210,
       customisationOptions: COFFEE_HOT_CUSTOMISATIONS,
@@ -367,6 +455,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Nutty roasted Piedmont hazelnut praline blended into velvety espresso and warm milk.',
       ingredients: ['Arabica Espresso', 'Roasted Hazelnut Praline', 'Steamed Milk'],
       dietaryTags: ['Vegetarian'],
+      price: 249,
       prepMinutes: 5,
       calories: 220,
       isRecommended: true,
@@ -382,6 +471,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Rich espresso layered over sweet condensed milk and textured dairy for a caramel-silky sip.',
       ingredients: ['Double Espresso', 'Sweetened Condensed Milk', 'Textured Milk'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 259,
       prepMinutes: 6,
       calories: 250,
       isNewArrival: true,
@@ -398,6 +488,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Crisp double-shot espresso poured over crystal ice and chilled water for bright acidity.',
       ingredients: ['Double Arabica Espresso', 'Chilled Water', 'Crystal Ice'],
       dietaryTags: ['Vegan', 'Gluten-Free'],
+      price: 179,
       prepMinutes: 4,
       calories: 10,
       customisationOptions: COFFEE_COLD_CUSTOMISATIONS,
@@ -412,6 +503,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Chilled farm milk cascaded with fresh espresso over crystal ice cubes.',
       ingredients: ['Arabica Espresso', 'Chilled Milk', 'Ice Cubes'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 229,
+      comboPrice: 399,
+      comboLabel: 'Iced Latte + Cinnamon Roll',
       prepMinutes: 4,
       calories: 150,
       isBestseller: true,
@@ -427,6 +521,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Dark chocolate espresso shaken chilled with cold milk and topped with cocoa shavings.',
       ingredients: ['Arabica Espresso', 'Belgian Cocoa Sauce', 'Chilled Milk', 'Ice'],
       dietaryTags: ['Vegetarian'],
+      price: 249,
       prepMinutes: 5,
       calories: 230,
       customisationOptions: COFFEE_COLD_CUSTOMISATIONS,
@@ -441,6 +536,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Classic Indian café-style frothy blended cold coffee finished with a rich espresso crown.',
       ingredients: ['House Espresso Blend', 'Chilled Milk', 'Raw Sugar', 'Cream Foam'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 239,
+      comboPrice: 409,
+      comboLabel: 'Cold Coffee + Fudge Brownie',
       prepMinutes: 5,
       calories: 240,
       isBestseller: true,
@@ -457,6 +555,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Slow-steeped for 18 hours in cold water for low acidity, dark chocolate notes, and ultra-smooth body.',
       ingredients: ['Coarse-Ground Single-Origin Arabica', 'Cold Filtered Water'],
       dietaryTags: ['Vegan', 'Gluten-Free', 'New Arrival'],
+      price: 219,
+      comboPrice: 389,
+      comboLabel: 'Cold Brew + Classic Butter Croissant',
       prepMinutes: 3,
       calories: 15,
       isNewArrival: true,
@@ -473,6 +574,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Intense dark-roast phin brew swirled over velvety sweetened condensed milk and ice.',
       ingredients: ['Dark Roast Phin Coffee', 'Sweetened Condensed Milk', 'Crystal Ice'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 249,
+      comboPrice: 429,
+      comboLabel: 'Vietnamese Coffee + Cheesecake',
       prepMinutes: 6,
       calories: 210,
       isNewArrival: true,
@@ -491,6 +595,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: '27 honeycomb-laminated layers baked golden with European cultured butter and sea salt.',
       ingredients: ['French T55 Flour', 'Cultured European Butter', 'Organic Milk', 'Sea Salt'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 189,
+      comboPrice: 299,
+      comboLabel: 'Butter Croissant + Americano',
       prepMinutes: 6,
       calories: 290,
       isBestseller: true,
@@ -507,6 +614,9 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Flaky laminated pastry folded around twin batons of 70% dark Belgian couverture chocolate.',
       ingredients: ['Laminated Butter Pastry', '70% Dark Belgian Chocolate', 'Cocoa Drizzle'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 229,
+      comboPrice: 349,
+      comboLabel: 'Chocolate Croissant + Espresso',
       prepMinutes: 6,
       calories: 360,
       isBestseller: true,
@@ -523,6 +633,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Twice-baked butter croissant filled with toasted almond frangipane and flaked California almonds.',
       ingredients: ['Butter Croissant', 'Roasted Almond Frangipane', 'Sliced Almonds', 'Icing Sugar'],
       dietaryTags: ['Vegetarian'],
+      price: 249,
       prepMinutes: 7,
       calories: 410,
       isRecommended: true,
@@ -538,6 +649,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Crisp French pastry piped generously with roasted pistachio mascarpone cream and crushed pistachios.',
       ingredients: ['Butter Croissant', 'Roasted Pistachio Cream', 'Crushed Green Pistachios'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 279,
       prepMinutes: 7,
       calories: 420,
       isNewArrival: true,
@@ -554,6 +666,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Warm, flaky golden croissant generously filled with rich hazelnut cocoa spread and roasted nibs.',
       ingredients: ['Butter Croissant', 'Hazelnut Cocoa Spread', 'Roasted Hazelnuts'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 259,
       prepMinutes: 6,
       calories: 430,
       isBestseller: true,
@@ -569,6 +682,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Flaky pastry filled with vanilla bean diplomat cream, fresh Mahabaleshwar strawberries, and berry glaze.',
       ingredients: ['Butter Croissant', 'Vanilla Cream', 'Fresh Strawberries', 'Berry Glaze'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 249,
       prepMinutes: 6,
       calories: 350,
       isNewArrival: true,
@@ -585,6 +699,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Golden flaky croissant layered with wild blueberry compote and silky lemon cream.',
       ingredients: ['Butter Croissant', 'Wild Blueberry Compote', 'Lemon Zest Cream'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 249,
       prepMinutes: 6,
       calories: 345,
       isNewArrival: true,
@@ -600,6 +715,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Savory flaky pastry baked with aged sharp cheddar, mozzarella, and toasted herb crust.',
       ingredients: ['Butter Croissant', 'Aged Cheddar', 'Mozzarella', 'Cracked Black Pepper'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 239,
       prepMinutes: 7,
       calories: 380,
       isBestseller: true,
@@ -615,6 +731,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Crisp oven-warmed croissant brushed with roasted garlic-parsley butter and parmesan flake.',
       ingredients: ['Butter Croissant', 'Roasted Garlic Butter', 'Fresh Parsley', 'Aged Cheese'],
       dietaryTags: ['Vegetarian'],
+      price: 219,
       prepMinutes: 7,
       calories: 340,
       customisationOptions: CROISSANT_CUSTOMISATIONS,
@@ -629,6 +746,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Buttery pastry filled with whipped chive cream cheese and topped with toasted sesame.',
       ingredients: ['Butter Croissant', 'Whipped Cream Cheese', 'Fresh Chives', 'Toasted Sesame'],
       dietaryTags: ['Vegetarian'],
+      price: 249,
       prepMinutes: 6,
       calories: 365,
       isRecommended: true,
@@ -644,6 +762,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Warm butter croissant filled with herb-roasted shredded chicken, caramelised onion, and pepper aioli.',
       ingredients: ['Butter Croissant', 'Herb-Roasted Chicken', 'Caramelised Onion', 'Pepper Aioli'],
       dietaryTags: ['High-Protein'],
+      price: 299,
       dietaryType: 'non-veg',
       prepMinutes: 9,
       calories: 440,
@@ -660,6 +779,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Sautéed cremini and button mushrooms with thyme-garlic cream tucked inside flaky pastry.',
       ingredients: ['Butter Croissant', 'Roasted Cremini Mushrooms', 'Thyme Cream Sauce', 'Swiss Cheese'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 269,
       prepMinutes: 8,
       calories: 355,
       isNewArrival: true,
@@ -677,6 +797,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Double dark-cocoa bakery muffin studded with molten chocolate chunks and crisp sugar crown.',
       ingredients: ['Dutch Cocoa', 'Dark Chocolate Chunks', 'Cultured Buttermilk', 'Espresso Pinch'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 169,
       prepMinutes: 4,
       calories: 390,
       isBestseller: true,
@@ -692,6 +813,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Tender sour-cream crumb bursting with whole wild blueberries and lemon streusel crumble.',
       ingredients: ['Wild Blueberries', 'Sour Cream', 'Lemon Zest', 'Butter Streusel'],
       dietaryTags: ['Vegetarian'],
+      price: 169,
       prepMinutes: 4,
       calories: 340,
       customisationOptions: BAKERY_CUSTOMISATIONS,
@@ -706,6 +828,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Pillow-soft brioche swirl baked with Ceylon cinnamon brown butter and warm vanilla bean glaze.',
       ingredients: ['Brioche Dough', 'Ceylon Cinnamon', 'Brown Butter', 'Vanilla Bean Glaze'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 219,
       prepMinutes: 6,
       calories: 420,
       isBestseller: true,
@@ -722,6 +845,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Dense crackle-top Belgian chocolate fudge brownie with roasted walnut crunch and sea salt.',
       ingredients: ['70% Couverture Chocolate', 'Cultured Butter', 'Cocoa Powder', 'Flaky Sea Salt'],
       dietaryTags: ['Vegetarian', 'Bestseller'],
+      price: 199,
       prepMinutes: 4,
       calories: 380,
       isBestseller: true,
@@ -737,6 +861,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Velvety baked New York style vanilla cheesecake set atop a spiced butter biscuit crust.',
       ingredients: ['Cream Cheese', 'Madagascar Vanilla', 'Whipped Cream', 'Butter Biscuit Base'],
       dietaryTags: ['Vegetarian'],
+      price: 319,
       prepMinutes: 4,
       calories: 410,
       isRecommended: true,
@@ -752,6 +877,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'House espresso-soaked savoiardi layered with airy mascarpone mousse and bitter cacao dust.',
       ingredients: ['Mascarpone Cream', 'Espresso-Soaked Savoiardi', 'Cocoa Powder', 'Vanilla'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 309,
       prepMinutes: 4,
       calories: 370,
       isNewArrival: true,
@@ -768,6 +894,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Chewy-edged brown-butter dark chocolate chunk cookies finished with flaky Maldon salt.',
       ingredients: ['Brown Butter', 'Dark Chocolate Chunks', 'Demerara Sugar', 'Maldon Salt'],
       dietaryTags: ['Vegetarian'],
+      price: 149,
       prepMinutes: 3,
       calories: 260,
       customisationOptions: BAKERY_CUSTOMISATIONS,
@@ -782,6 +909,7 @@ export function createCoffeeAndBakeryMenu(now = new Date().toISOString()) {
       description: 'Crisp laminated danish crowned with vanilla custard and seasonal caramelized orchard fruit.',
       ingredients: ['Laminated Danish Dough', 'Vanilla Bean Custard', 'Seasonal Fruit Glaze'],
       dietaryTags: ['Vegetarian', 'New Arrival'],
+      price: 219,
       prepMinutes: 5,
       calories: 330,
       isNewArrival: true,
@@ -1287,6 +1415,8 @@ export function createSeedCustomers() {
       uid: 'seed-guest-1',
       email: 'ananya.verma@guest.pier25.in',
       displayName: 'Ananya Verma',
+      leaderboardOptIn: true,
+      leaderboardAlias: 'Ananya V.',
       passwordHash: '',
       role: 'customer',
       phone: '+91 98250 11402',
@@ -1304,6 +1434,8 @@ export function createSeedCustomers() {
       uid: 'seed-guest-2',
       email: 'rohan.desai@guest.pier25.in',
       displayName: 'Rohan Desai',
+      leaderboardOptIn: true,
+      leaderboardAlias: 'Rohan D.',
       passwordHash: '',
       role: 'customer',
       phone: '+91 98791 44210',
@@ -1321,6 +1453,8 @@ export function createSeedCustomers() {
       uid: 'seed-guest-4',
       email: 'kabir.malhotra@guest.pier25.in',
       displayName: 'Kabir Malhotra',
+      leaderboardOptIn: true,
+      leaderboardAlias: 'Kabir M.',
       passwordHash: '',
       role: 'customer',
       phone: '+91 98980 22319',
@@ -1338,6 +1472,8 @@ export function createSeedCustomers() {
       uid: 'seed-guest-3',
       email: 'meera.joshi@guest.pier25.in',
       displayName: 'Meera Joshi',
+      leaderboardOptIn: true,
+      leaderboardAlias: 'Meera J.',
       passwordHash: '',
       role: 'customer',
       phone: '+91 97240 67108',
@@ -1355,6 +1491,8 @@ export function createSeedCustomers() {
       uid: 'seed-guest-5',
       email: 'diya.patel@guest.pier25.in',
       displayName: 'Diya Patel',
+      leaderboardOptIn: true,
+      leaderboardAlias: 'Diya P.',
       passwordHash: '',
       role: 'customer',
       phone: '+91 98245 90311',
@@ -1372,6 +1510,8 @@ export function createSeedCustomers() {
       uid: 'seed-guest-6',
       email: 'vikram.nair@guest.pier25.in',
       displayName: 'Vikram Nair',
+      leaderboardOptIn: true,
+      leaderboardAlias: 'Vikram N.',
       passwordHash: '',
       role: 'customer',
       phone: '+91 99099 54321',
@@ -1396,6 +1536,17 @@ export function getLoyaltyTier(totalLoyaltyEarned = 0) {
   return 'Club Guest';
 }
 
+export function formatPublicLeaderboardName({ displayName = '', leaderboardAlias = '' } = {}) {
+  const alias = String(leaderboardAlias || '').trim().slice(0, 32);
+  if (alias) return alias;
+  const parts = String(displayName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Guest';
+  return parts
+    .slice(0, 3)
+    .map((part) => `${part[0].toUpperCase()}.`)
+    .join(' ');
+}
+
 export function createSeedStaff() {
   return [
     { id: 'stf-1', name: 'Krishna Ladva', role: 'Owner & Executive Chef', shift: 'Full Day (10:00 – 22:30)', email: OWNER_EMAIL, status: 'active' },
@@ -1413,6 +1564,7 @@ export function createDefaultSettings() {
     phone: '+91 79 4000 8425',
     address: '25 Heritage Courtyard, Navrangpura, Ahmedabad',
     openingHours: 'Daily · 08:00 AM – 11:00 PM',
+    publicSiteUrl: PUBLIC_SITE_URL,
     currency: 'INR',
     currencySymbol: '₹',
     taxRate: 0.05,
@@ -1477,10 +1629,6 @@ export function calculateCartTotals(
     if (!dish) {
       throw new Error(`Dish "${id}" was not found on the menu.`);
     }
-    if (dish.available === false || dish.stockStatus === 'out_of_stock') {
-      throw new Error(`"${dish.name}" is currently unavailable.`);
-    }
-
     const pricingMode = entry?.pricingMode === 'combo' ? 'combo' : 'individual';
     if (pricingMode === 'combo' && getEffectiveDishPrice(dish, 'combo') === null) {
       throw new Error(`Combo pricing is not available for "${dish.name}".`);
@@ -1488,6 +1636,9 @@ export function calculateCartTotals(
     const unitPrice = getEffectiveDishPrice(dish, pricingMode);
     if (unitPrice === null) {
       throw new Error(`Price for "${dish.name}" has not been set by the restaurant owner yet.`);
+    }
+    if (dish.available === false || dish.stockStatus === 'out_of_stock') {
+      throw new Error(`"${dish.name}" is currently unavailable.`);
     }
 
     const customisations = entry?.customisations && typeof entry.customisations === 'object' ? entry.customisations : null;
@@ -1498,8 +1649,10 @@ export function calculateCartTotals(
           .join(' · ')
       : '';
 
-    const lineTotal = roundMoney(unitPrice * qty);
-    subtotal = roundMoney(subtotal + lineTotal);
+    const unitPricePaise = toPaise(unitPrice);
+    const lineTotalPaise = unitPricePaise * qty;
+    const lineTotal = fromPaise(lineTotalPaise);
+    subtotal = fromPaise(toPaise(subtotal) + lineTotalPaise);
     itemCount += qty;
     lineItems.push({
       id: dish.id,
@@ -1507,99 +1660,81 @@ export function calculateCartTotals(
       pricingMode,
       ...(pricingMode === 'combo' && dish.comboLabel ? { comboLabel: dish.comboLabel } : {}),
       unitPrice,
+      unitPricePaise,
       originalPrice: roundMoney(dish.price ?? unitPrice),
       quantity: qty,
       lineTotal,
+      lineTotalPaise,
       imageUrl: dish.imageUrl,
       ...(customisationSummary ? { customisations, customisationSummary } : {}),
     });
   }
 
+  const subtotalPaise = toPaise(subtotal);
   const normalizedPromo = String(promoCode || '').trim().toUpperCase();
-  let promoDiscount = 0;
+  let promoDiscountPaise = 0;
   if (normalizedPromo === 'PIER10' || normalizedPromo === 'KRAZZY10') {
-    promoDiscount = roundMoney(subtotal * 0.1);
-  } else if (normalizedPromo === 'CHEF100' && subtotal >= 499) {
-    promoDiscount = 100;
+    promoDiscountPaise = Math.round(subtotalPaise * 0.1);
+  } else if (normalizedPromo === 'CHEF100' && subtotalPaise >= 49900) {
+    promoDiscountPaise = 10000;
   }
+  const promoDiscount = fromPaise(promoDiscountPaise);
 
-  // 10 loyalty points = ₹1.00 discount, capped at 50% of subtotal after promo
+  // 10 loyalty points = ₹1.00 discount (10 paise per point), capped at 50% of subtotal after promo
   const safeAvailable = Math.max(0, Math.floor(Number(availablePoints) || 0));
   const requestedRedeem = Math.max(0, Math.floor(Number(redeemPoints) || 0));
   const usablePoints = Math.min(safeAvailable, requestedRedeem);
-  const maxLoyaltyDiscount = roundMoney(Math.max(0, (subtotal - promoDiscount) * 0.5));
-  const rawLoyaltyDiscount = roundMoney(usablePoints / 10);
-  const loyaltyDiscount = Math.min(rawLoyaltyDiscount, maxLoyaltyDiscount);
-  const pointsRedeemed = Math.round(loyaltyDiscount * 10);
+  const maxLoyaltyDiscountPaise = Math.round(Math.max(0, subtotalPaise - promoDiscountPaise) * 0.5);
+  const rawLoyaltyDiscountPaise = usablePoints * 10;
+  const loyaltyDiscountPaise = Math.min(rawLoyaltyDiscountPaise, maxLoyaltyDiscountPaise);
+  const pointsRedeemed = Math.round(loyaltyDiscountPaise / 10);
+  const loyaltyDiscount = fromPaise(loyaltyDiscountPaise);
 
-  const discountedSubtotal = roundMoney(Math.max(0, subtotal - promoDiscount - loyaltyDiscount));
+  const discountedSubtotalPaise = Math.max(0, subtotalPaise - promoDiscountPaise - loyaltyDiscountPaise);
+  const discountedSubtotal = fromPaise(discountedSubtotalPaise);
   const taxRate = Number(settings?.taxRate ?? 0.05);
-  const tax = roundMoney(discountedSubtotal * taxRate);
+  const taxPaise = Math.round(discountedSubtotalPaise * taxRate);
+  const tax = fromPaise(taxPaise);
 
-  let deliveryFee = 0;
+  let deliveryFeePaise = 0;
   if (orderType === 'delivery') {
-    const threshold = Number(settings?.freeDeliveryThreshold ?? 499);
-    const fee = Number(settings?.deliveryFee ?? 40);
-    deliveryFee = subtotal >= threshold ? 0 : roundMoney(fee);
+    const thresholdPaise = toPaise(settings?.freeDeliveryThreshold ?? 499);
+    const feePaise = toPaise(settings?.deliveryFee ?? 40);
+    deliveryFeePaise = subtotalPaise >= thresholdPaise ? 0 : feePaise;
   }
+  const deliveryFee = fromPaise(deliveryFeePaise);
 
-  const total = roundMoney(discountedSubtotal + tax + deliveryFee);
+  const totalPaise = discountedSubtotalPaise + taxPaise + deliveryFeePaise;
+  const total = fromPaise(totalPaise);
   const pointsPerRupee = Number(settings?.loyaltyPointsPerRupee ?? 0.1);
   const pointsEarned = Math.max(1, Math.round(discountedSubtotal * pointsPerRupee));
 
   return {
     lineItems,
     itemCount,
+    currency: 'INR',
     subtotal,
-    promoCode: promoDiscount > 0 ? normalizedPromo : '',
+    subtotalPaise,
+    promoCode: promoDiscountPaise > 0 ? normalizedPromo : '',
     promoDiscount,
+    promoDiscountPaise,
     loyaltyDiscount,
+    loyaltyDiscountPaise,
     pointsRedeemed,
     tax,
+    taxPaise,
     deliveryFee,
+    deliveryFeePaise,
     total,
+    totalPaise,
     pointsEarned,
   };
 }
 
 export function verifyPaymentSubmission(payment = {}) {
-  const method = String(payment?.method || 'card').trim().toLowerCase();
-  if (!['card', 'upi', 'cash_on_delivery'].includes(method)) {
-    throw new Error('Unsupported payment method.');
-  }
-
-  if (method === 'card') {
-    const digits = String(payment?.cardNumber || '').replace(/\D/g, '');
-    const expiry = String(payment?.expiry || '').trim();
-    const cvv = String(payment?.cvv || '').trim();
-    if (digits.length < 12 || digits.length > 19) {
-      throw new Error('Please enter a valid 12–19 digit card number.');
-    }
-    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)) {
-      throw new Error('Please enter card expiry in MM/YY format.');
-    }
-    if (!/^\d{3,4}$/.test(cvv)) {
-      throw new Error('Please enter a valid 3 or 4 digit CVV.');
-    }
-    return {
-      verified: true,
-      method,
-      paymentStatus: 'verified',
-      paymentReference: `CARD-${digits.slice(-4)}-${randomBytes(3).toString('hex').toUpperCase()}`,
-    };
-  }
-
-  if (method === 'upi') {
-    const upiId = String(payment?.upiId || '').trim();
-    if (!/^[a-zA-Z0-9._\-]{2,}@[a-zA-Z]{2,}$/.test(upiId)) {
-      throw new Error('Please enter a valid UPI ID (e.g. name@bank).');
-    }
-    return {
-      verified: true,
-      method,
-      paymentStatus: 'verified',
-      paymentReference: `UPI-${randomBytes(4).toString('hex').toUpperCase()}`,
-    };
+  const method = String(payment?.method || 'cash_on_delivery').trim().toLowerCase();
+  if (method !== 'cash_on_delivery') {
+    throw new Error('Online card and UPI payments must be verified through Razorpay Checkout.');
   }
 
   return {
@@ -1653,9 +1788,17 @@ export function verifySessionToken(token, secret) {
 
 export function computeAnalyticsSnapshot(store) {
   const orders = store.orders || [];
-  const validOrders = orders.filter((o) => o.status !== 'cancelled');
+  const validOrders = orders.filter((o) => {
+    const kStatus = normalizeKitchenStatus(o.kitchenStatus || o.status);
+    const pStatus = normalizePaymentStatus(o.paymentStatus);
+    if (kStatus === 'cancelled') return false;
+    if (o.paymentMethod === 'razorpay') {
+      return pStatus === 'paid';
+    }
+    return pStatus !== 'failed' && pStatus !== 'refunded';
+  });
   const totalRevenue = roundMoney(validOrders.reduce((sum, o) => sum + Number(o.total || 0), 0));
-  const activeOrders = validOrders.filter((o) => o.status !== 'completed').length;
+  const activeOrders = validOrders.filter((o) => normalizeKitchenStatus(o.kitchenStatus || o.status) !== 'completed').length;
   const avgOrderValue = validOrders.length > 0 ? roundMoney(totalRevenue / validOrders.length) : 0;
 
   const dishSales = new Map();
@@ -1712,6 +1855,14 @@ export class RestaurantStore {
     this.filePath = filePath;
     this.data = null;
     this.writeQueue = Promise.resolve();
+    this.txQueue = Promise.resolve();
+    this.inFlightPaymentRequests = new Map();
+  }
+
+  runTransaction(fn) {
+    const run = this.txQueue.then(() => fn());
+    this.txQueue = run.catch(() => {});
+    return run;
   }
 
   async init() {
@@ -1737,7 +1888,15 @@ export class RestaurantStore {
             item.imageUrl = seedMatch.imageUrl;
             migrated = true;
           }
-          if (item.comboPrice === undefined) {
+          if (seedMatch.price !== null && seedMatch.price !== undefined && Number(seedMatch.price) > 0 && (item.price === null || item.price === undefined || Number(item.price) <= 0)) {
+            item.price = seedMatch.price;
+            item.discountPrice = seedMatch.discountPrice ?? null;
+            item.comboPrice = seedMatch.comboPrice ?? null;
+            item.comboLabel = seedMatch.comboLabel ?? '';
+            item.available = true;
+            item.stockStatus = 'in_stock';
+            migrated = true;
+          } else if (item.comboPrice === undefined) {
             item.comboPrice = seedMatch.comboPrice ?? null;
             item.comboLabel = seedMatch.comboLabel ?? '';
             migrated = true;
@@ -1750,6 +1909,10 @@ export class RestaurantStore {
             migrated = true;
           }
         }
+        if ((!Number.isFinite(Number(item.price)) || Number(item.price) <= 0) && item.available !== false) {
+          item.available = false;
+          migrated = true;
+        }
         if (item.isDailySpecial === undefined) {
           item.isDailySpecial = false;
           item.dailySpecialPrice = null;
@@ -1760,6 +1923,11 @@ export class RestaurantStore {
       }
       if (!this.data.settings?.currencySymbol || String(this.data.settings?.restaurantName || '').includes('KRAZZY')) {
         this.data.settings = { ...createDefaultSettings(), ...this.data.settings, restaurantName: 'Pier 25', currency: 'INR', currencySymbol: '₹' };
+        migrated = true;
+      }
+      const nextPublicUrl = sanitizeMenuOrigin(this.data.settings?.publicSiteUrl || PUBLIC_SITE_URL);
+      if (this.data.settings?.publicSiteUrl !== nextPublicUrl) {
+        this.data.settings = { ...createDefaultSettings(), ...this.data.settings, publicSiteUrl: nextPublicUrl };
         migrated = true;
       }
       for (const stf of this.data.staff || []) {
@@ -1776,14 +1944,107 @@ export class RestaurantStore {
         this.data.users.push(...createSeedCustomers());
         migrated = true;
       }
+      const seedCustomerByUid = new Map(createSeedCustomers().map((c) => [c.uid, c]));
       for (const usr of this.data.users) {
         if (usr.totalLoyaltyEarned === undefined) {
           usr.totalLoyaltyEarned = Number(usr.loyaltyPoints || 0);
           migrated = true;
         }
+        if (usr.leaderboardOptIn === undefined) {
+          const seedCustomer = seedCustomerByUid.get(usr.uid);
+          usr.leaderboardOptIn = seedCustomer ? true : false;
+          usr.leaderboardAlias = seedCustomer ? seedCustomer.leaderboardAlias : '';
+          migrated = true;
+        } else if (usr.leaderboardAlias === undefined) {
+          usr.leaderboardAlias = '';
+          migrated = true;
+        }
       }
       if (!Array.isArray(this.data.tableSessions)) {
         this.data.tableSessions = [];
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.qrTableMappings) || this.data.qrTableMappings.length === 0) {
+        this.data.qrTableMappings = structuredClone(DEFAULT_QR_TABLE_MAPPINGS);
+        migrated = true;
+      } else {
+        for (const defMap of DEFAULT_QR_TABLE_MAPPINGS) {
+          if (!this.data.qrTableMappings.some((m) => m.tableId === defMap.tableId || m.qrCodeId === defMap.qrCodeId)) {
+            this.data.qrTableMappings.push(structuredClone(defMap));
+            migrated = true;
+          }
+        }
+      }
+      if (!Array.isArray(this.data.qrScanEvents)) {
+        this.data.qrScanEvents = [];
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.tableCheckInNotifications)) {
+        this.data.tableCheckInNotifications = [];
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.orderNotifications)) {
+        this.data.orderNotifications = [];
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.paymentRecords)) {
+        this.data.paymentRecords = [];
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.processedWebhookEvents)) {
+        this.data.processedWebhookEvents = [];
+        migrated = true;
+      }
+      for (const ord of this.data.orders || []) {
+        const nextKitchen = normalizeKitchenStatus(ord.kitchenStatus || ord.status);
+        const nextPayment = normalizePaymentStatus(ord.paymentStatus);
+        if (ord.kitchenStatus !== nextKitchen || ord.status !== nextKitchen) {
+          ord.kitchenStatus = nextKitchen;
+          ord.status = nextKitchen;
+          migrated = true;
+        }
+        if (ord.paymentStatus !== nextPayment) {
+          ord.paymentStatus = nextPayment;
+          migrated = true;
+        }
+        if (ord.amountPaise === undefined) {
+          ord.amountPaise = toPaise(ord.total || 0);
+          ord.currency = 'INR';
+          migrated = true;
+        }
+      }
+      if (!this.data.mealPlannerSettings || typeof this.data.mealPlannerSettings !== 'object') {
+        this.data.mealPlannerSettings = normalizeMealPlannerSettings(DEFAULT_MEAL_PLANNER_SETTINGS);
+        migrated = true;
+      } else {
+        const normalizedPlanner = normalizeMealPlannerSettings(this.data.mealPlannerSettings);
+        if (JSON.stringify(normalizedPlanner) !== JSON.stringify(this.data.mealPlannerSettings)) {
+          this.data.mealPlannerSettings = normalizedPlanner;
+          migrated = true;
+        }
+      }
+      if (!Array.isArray(this.data.occasions) || this.data.occasions.length === 0) {
+        this.data.occasions = structuredClone(DEFAULT_OCCASIONS);
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.dishStories) || this.data.dishStories.length === 0) {
+        this.data.dishStories = structuredClone(DEFAULT_DISH_STORIES);
+        migrated = true;
+      }
+      if (!Array.isArray(this.data.enquiries)) {
+        this.data.enquiries = [];
+        migrated = true;
+      }
+      if (!this.data.reviewTopicAnalyses || typeof this.data.reviewTopicAnalyses !== 'object' || Array.isArray(this.data.reviewTopicAnalyses)) {
+        this.data.reviewTopicAnalyses = {};
+        migrated = true;
+      }
+      if (!this.data.reviewTopicCorrections || typeof this.data.reviewTopicCorrections !== 'object' || Array.isArray(this.data.reviewTopicCorrections)) {
+        this.data.reviewTopicCorrections = {};
+        migrated = true;
+      }
+      if (!this.data.reviewTopicMeta || typeof this.data.reviewTopicMeta !== 'object' || Array.isArray(this.data.reviewTopicMeta)) {
+        this.data.reviewTopicMeta = { lastAnalysedAt: null, lastRunErrorsById: {} };
         migrated = true;
       }
       if (migrated) await this.persist();
@@ -1793,13 +2054,26 @@ export class RestaurantStore {
         users: createSeedCustomers(),
         menuItems: createSeedMenu(),
         orders: [],
+        paymentRecords: [],
+        processedWebhookEvents: [],
         reservations: [],
+        enquiries: [],
         tableSessions: [],
+        qrTableMappings: structuredClone(DEFAULT_QR_TABLE_MAPPINGS),
+        qrScanEvents: [],
+        tableCheckInNotifications: [],
+        orderNotifications: [],
         reviews: createSeedReviews(),
+        reviewTopicAnalyses: {},
+        reviewTopicCorrections: {},
+        reviewTopicMeta: { lastAnalysedAt: null, lastRunErrorsById: {} },
         inventory: createSeedInventory(),
         staff: createSeedStaff(),
         newsletterSubscribers: [],
         settings: createDefaultSettings(),
+        mealPlannerSettings: normalizeMealPlannerSettings(DEFAULT_MEAL_PLANNER_SETTINGS),
+        occasions: structuredClone(DEFAULT_OCCASIONS),
+        dishStories: structuredClone(DEFAULT_DISH_STORIES),
       };
       await this.persist();
     }
@@ -1820,6 +2094,38 @@ export class RestaurantStore {
     return this.data.sessionSecret;
   }
 
+  signOrderAccessToken(orderId) {
+    return signSessionToken(
+      { orderId: String(orderId || ''), purpose: 'order_access', exp: Date.now() + 7 * 24 * 60 * 60 * 1000 },
+      this.getSessionSecret()
+    );
+  }
+
+  verifyOrderAccessToken(token, orderId) {
+    if (!token || !orderId) return false;
+    const payload = verifySessionToken(token, this.getSessionSecret());
+    return Boolean(payload && payload.purpose === 'order_access' && payload.orderId === orderId);
+  }
+
+  assertOrderAccess(order, user, orderAccessToken = '') {
+    if (!order) {
+      const err = new Error('Order not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (user?.role === 'owner') return true;
+    if (order.userId && order.userId !== 'guest') {
+      if (user && user.uid === order.userId) return true;
+      const err = new Error('Access denied to this order.');
+      err.statusCode = 403;
+      throw err;
+    }
+    if (this.verifyOrderAccessToken(orderAccessToken, order.id)) return true;
+    const err = new Error('Order access verification token required.');
+    err.statusCode = 403;
+    throw err;
+  }
+
   sanitizeUser(user) {
     if (!user) return null;
     const loyaltyPoints = Number(user.loyaltyPoints || 0);
@@ -1832,10 +2138,13 @@ export class RestaurantStore {
       phone: user.phone || '',
       address: user.address || '',
       dietaryPreferences: user.dietaryPreferences || '',
+      leaderboardOptIn: Boolean(user.leaderboardOptIn),
+      leaderboardAlias: String(user.leaderboardAlias || '').slice(0, 32),
       loyaltyPoints,
       totalLoyaltyEarned,
       tier: getLoyaltyTier(totalLoyaltyEarned),
       totalOrders: user.totalOrders || 0,
+      disabled: Boolean(user.disabled),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
@@ -1850,7 +2159,7 @@ export class RestaurantStore {
     return this.data.users.find((u) => u.email.toLowerCase() === normalized) || null;
   }
 
-  async registerUser({ displayName, email, password, phone = '', address = '' }) {
+  async registerUser({ displayName, email, password, phone = '', address = '', leaderboardOptIn = false, leaderboardAlias = '' }) {
     const cleanName = String(displayName || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPassword = String(password || '');
@@ -1881,6 +2190,8 @@ export class RestaurantStore {
       phone: String(phone || '').slice(0, 30),
       address: String(address || '').slice(0, 240),
       dietaryPreferences: '',
+      leaderboardOptIn: Boolean(leaderboardOptIn),
+      leaderboardAlias: String(leaderboardAlias || '').trim().slice(0, 32),
       loyaltyPoints: 50,
       totalLoyaltyEarned: 50,
       totalOrders: 0,
@@ -1897,6 +2208,11 @@ export class RestaurantStore {
     if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
       throw new Error('Invalid email or password.');
     }
+    if (user.disabled) {
+      const err = new Error('This account has been suspended by the Pier 25 administrator.');
+      err.statusCode = 403;
+      throw err;
+    }
     if (user.email.toLowerCase() === OWNER_EMAIL && user.role !== 'owner') {
       user.role = 'owner';
       await this.persist();
@@ -1907,13 +2223,16 @@ export class RestaurantStore {
   async upsertFirebaseUser({ uid, email, displayName, emailVerified }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanEmail) throw new Error('Verified email is required.');
-    let user = this.data.users.find((u) => u.uid === uid || u.email.toLowerCase() === cleanEmail);
+    let user = this.data.users.find(
+      (u) => u.uid === uid || (uid && u.firebaseUid === uid) || u.email.toLowerCase() === cleanEmail
+    );
     const now = new Date().toISOString();
     const isOwner = cleanEmail === OWNER_EMAIL && emailVerified === true;
 
     if (!user) {
       user = {
         uid: uid || `usr-${randomBytes(6).toString('hex')}`,
+        firebaseUid: uid || '',
         email: cleanEmail,
         displayName: String(displayName || cleanEmail.split('@')[0]).slice(0, 80),
         passwordHash: '',
@@ -1921,14 +2240,23 @@ export class RestaurantStore {
         phone: '',
         address: '',
         dietaryPreferences: '',
+        leaderboardOptIn: false,
+        leaderboardAlias: '',
         loyaltyPoints: 50,
         totalLoyaltyEarned: 50,
         totalOrders: 0,
+        disabled: false,
         createdAt: now,
         updatedAt: now,
       };
       this.data.users.push(user);
     } else {
+      if (user.disabled && !isOwner) {
+        const err = new Error('This account has been suspended by the Pier 25 administrator.');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (uid && !user.firebaseUid) user.firebaseUid = uid;
       if (isOwner) user.role = 'owner';
       if (displayName) user.displayName = String(displayName).slice(0, 80);
       user.updatedAt = now;
@@ -1951,6 +2279,12 @@ export class RestaurantStore {
     }
     if (typeof updates.dietaryPreferences === 'string') {
       user.dietaryPreferences = updates.dietaryPreferences.trim().slice(0, 200);
+    }
+    if (typeof updates.leaderboardOptIn === 'boolean') {
+      user.leaderboardOptIn = updates.leaderboardOptIn;
+    }
+    if (typeof updates.leaderboardAlias === 'string') {
+      user.leaderboardAlias = updates.leaderboardAlias.trim().slice(0, 32);
     }
     user.updatedAt = new Date().toISOString();
     await this.persist();
@@ -1990,6 +2324,145 @@ export class RestaurantStore {
     });
   }
 
+  _deductOrderInventoryInMemory(lineItems, now = new Date().toISOString()) {
+    const orderedIds = new Map();
+    for (const line of lineItems || []) {
+      orderedIds.set(line.id, (orderedIds.get(line.id) || 0) + Number(line.quantity || 0));
+    }
+    for (const inv of this.data.inventory || []) {
+      let deduction = 0;
+      for (const dishId of inv.linkedDishIds || []) {
+        if (orderedIds.has(dishId)) {
+          deduction += orderedIds.get(dishId);
+        }
+      }
+      if (deduction > 0) {
+        inv.stockQty = Math.max(0, roundMoney(inv.stockQty - deduction));
+        if (inv.stockQty <= Number(inv.reorderLevel ?? 0)) {
+          if (!inv.lowStockAlertAt) inv.lowStockAlertAt = now;
+          if (
+            inv.acknowledgedAtStockQty !== undefined &&
+            inv.acknowledgedAtStockQty !== null &&
+            inv.stockQty < Number(inv.acknowledgedAtStockQty)
+          ) {
+            delete inv.acknowledgedAtStockQty;
+          }
+        }
+        inv.updatedAt = now;
+      }
+    }
+  }
+
+  _settleLoyaltyInMemory(order, now = new Date().toISOString()) {
+    if (!order || order.loyaltySettled) return null;
+    order.loyaltySettled = true;
+    if (!order.userId || order.userId === 'guest') return null;
+    const storedUser = this.findUserById(order.userId);
+    if (!storedUser) return null;
+    const earned = Math.max(0, Number(order.pointsEarned || 0));
+    const redeemed = Math.max(0, Number(order.pointsRedeemed || 0));
+    storedUser.loyaltyPoints = Math.max(0, (storedUser.loyaltyPoints || 0) - redeemed + earned);
+    storedUser.totalLoyaltyEarned = Math.max(
+      storedUser.loyaltyPoints,
+      Number(storedUser.totalLoyaltyEarned ?? 0) + earned
+    );
+    storedUser.totalOrders = (storedUser.totalOrders || 0) + 1;
+    storedUser.lastOrderAt = now;
+    storedUser.updatedAt = now;
+    return storedUser;
+  }
+
+  _buildItemSnapshot(totals, capturedAt) {
+    return {
+      currency: 'INR',
+      subtotalPaise: totals.subtotalPaise,
+      promoDiscountPaise: totals.promoDiscountPaise,
+      loyaltyDiscountPaise: totals.loyaltyDiscountPaise,
+      taxPaise: totals.taxPaise,
+      deliveryFeePaise: totals.deliveryFeePaise,
+      totalPaise: totals.totalPaise,
+      capturedAt,
+      items: (totals.lineItems || []).map((line) => ({
+        id: line.id,
+        name: line.name,
+        pricingMode: line.pricingMode,
+        unitPricePaise: line.unitPricePaise,
+        quantity: line.quantity,
+        lineTotalPaise: line.lineTotalPaise,
+        customisationSummary: line.customisationSummary || '',
+      })),
+    };
+  }
+
+  _upsertPaymentRecordInMemory(fields) {
+    if (!Array.isArray(this.data.paymentRecords)) {
+      this.data.paymentRecords = [];
+    }
+    const existing = this.data.paymentRecords.find(
+      (r) =>
+        (fields.internalOrderId && r.internalOrderId === fields.internalOrderId) ||
+        (fields.razorpayOrderId && r.razorpayOrderId === fields.razorpayOrderId)
+    );
+    if (existing) {
+      const mergedEvents = Array.from(
+        new Set([...(existing.processedWebhookEventIds || []), ...(fields.processedWebhookEventIds || [])].filter(Boolean))
+      );
+      Object.assign(existing, fields, { processedWebhookEventIds: mergedEvents });
+      return existing;
+    }
+    const created = {
+      id: `payrec-${randomBytes(4).toString('hex')}`,
+      internalOrderId: '',
+      razorpayOrderId: '',
+      razorpayPaymentId: '',
+      amountPaise: 0,
+      currency: 'INR',
+      mode: 'test',
+      paymentStatus: 'pending',
+      gatewayStatus: 'created',
+      lastError: '',
+      paidAt: null,
+      failedAt: null,
+      refundedAt: null,
+      createdAt: fields.createdAt || new Date().toISOString(),
+      updatedAt: fields.updatedAt || new Date().toISOString(),
+      ...fields,
+      processedWebhookEventIds: Array.from(new Set((fields.processedWebhookEventIds || []).filter(Boolean))),
+    };
+    this.data.paymentRecords.unshift(created);
+    return created;
+  }
+
+  buildCartSignature({ items, orderType, tableNumber = '', promoCode = '', redeemPoints = 0 }) {
+    const normalizedItems = (Array.isArray(items) ? items : [])
+      .map((entry) => {
+        const cust = entry?.customisations && typeof entry.customisations === 'object'
+          ? Object.keys(entry.customisations)
+              .sort()
+              .reduce((acc, k) => {
+                acc[k] = String(entry.customisations[k] ?? '');
+                return acc;
+              }, {})
+          : {};
+        return {
+          id: String(entry?.id || '').trim(),
+          quantity: Number(entry?.quantity || 0),
+          pricingMode: entry?.pricingMode === 'combo' ? 'combo' : 'individual',
+          customisations: cust,
+        };
+      })
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+    const payload = JSON.stringify({
+      items: normalizedItems,
+      orderType: String(orderType || 'delivery'),
+      tableNumber: orderType === 'dine_in' ? normalizeTableLabel(tableNumber) : '',
+      promoCode: String(promoCode || '').trim().toUpperCase(),
+      redeemPoints: Math.max(0, Math.floor(Number(redeemPoints) || 0)),
+    });
+    return createHash('sha256').update(payload).digest('hex');
+  }
+
   async createOrder({ user, items, orderType, tableNumber = '', deliveryAddress, customerName, customerPhone, notes, promoCode, redeemPoints, payment }) {
     if (this.data.settings.acceptingOrders === false) {
       throw new Error('Online ordering is temporarily paused by the kitchen.');
@@ -2020,6 +2493,7 @@ export class RestaurantStore {
     const orderId = `ORD-${randomBytes(3).toString('hex').toUpperCase()}`;
 
     const cleanTable = orderType === 'dine_in' ? normalizeTableLabel(tableNumber) : '';
+    const cleanPhone = String(customerPhone || user?.phone || '').trim().slice(0, 30);
     const cleanNotes = String(notes || '').trim();
     const mergedNotes = cleanTable && !cleanNotes.toLowerCase().includes(cleanTable.toLowerCase())
       ? `[${cleanTable}]${cleanNotes ? ` ${cleanNotes}` : ''}`
@@ -2030,83 +2504,1204 @@ export class RestaurantStore {
       userId: user ? user.uid : 'guest',
       customerName: cleanName.slice(0, 80),
       customerEmail: user?.email || '',
-      customerPhone: String(customerPhone || user?.phone || '').slice(0, 30),
+      customerPhone: cleanPhone,
       orderType,
       tableNumber: cleanTable,
       deliveryAddress: orderType === 'delivery' ? String(deliveryAddress || user?.address || '').trim().slice(0, 240) : '',
       notes: mergedNotes.slice(0, 300),
       items: totals.lineItems,
+      itemPriceSnapshot: this._buildItemSnapshot(totals, now),
       itemCount: totals.itemCount,
       subtotal: totals.subtotal,
+      subtotalPaise: totals.subtotalPaise,
       promoCode: totals.promoCode,
       promoDiscount: totals.promoDiscount,
+      promoDiscountPaise: totals.promoDiscountPaise,
       loyaltyDiscount: totals.loyaltyDiscount,
+      loyaltyDiscountPaise: totals.loyaltyDiscountPaise,
       pointsRedeemed: totals.pointsRedeemed,
       tax: totals.tax,
+      taxPaise: totals.taxPaise,
       deliveryFee: totals.deliveryFee,
+      deliveryFeePaise: totals.deliveryFeePaise,
       total: totals.total,
+      amountPaise: totals.totalPaise,
+      currency: 'INR',
       pointsEarned: user ? totals.pointsEarned : 0,
+      loyaltySettled: false,
+      inventoryDeducted: false,
       paymentMethod: paymentResult.method,
-      paymentStatus: paymentResult.paymentStatus,
+      paymentChannel: 'cash_on_delivery',
+      paymentInstrument: 'Pay on Delivery / Table',
+      payerPhone: normalizePhoneNumber(cleanPhone) || cleanPhone,
+      paymentStatus: 'pending',
       paymentReference: paymentResult.paymentReference,
-      status: 'confirmed',
+      razorpayOrderId: '',
+      razorpayPaymentId: '',
+      mode: 'offline',
+      kitchenStatus: 'awaiting_acceptance',
+      status: 'awaiting_acceptance',
+      needsStaffReview: false,
+      staffReviewReason: '',
+      processedWebhookEventIds: [],
       estimatedMinutes: Math.max(12, Math.min(45, 10 + totals.itemCount * 3)),
       createdAt: now,
       updatedAt: now,
     };
 
-    const orderedIds = new Map();
-    for (const line of totals.lineItems) {
-      orderedIds.set(line.id, (orderedIds.get(line.id) || 0) + line.quantity);
-    }
-    for (const inv of this.data.inventory) {
-      let deduction = 0;
-      for (const dishId of inv.linkedDishIds || []) {
-        if (orderedIds.has(dishId)) {
-          deduction += orderedIds.get(dishId);
-        }
+    return this.runTransaction(async () => {
+      this._deductOrderInventoryInMemory(order.items, now);
+      order.inventoryDeducted = true;
+      const settledUser = this._settleLoyaltyInMemory(order, now);
+      const targetUser = settledUser || (user?.uid ? this.findUserById(user.uid) : null);
+      if (targetUser && cleanPhone && !targetUser.phone) {
+        targetUser.phone = cleanPhone;
+        targetUser.updatedAt = now;
       }
-      if (deduction > 0) {
-        inv.stockQty = Math.max(0, roundMoney(inv.stockQty - deduction));
-        if (inv.stockQty <= Number(inv.reorderLevel ?? 0)) {
-          if (!inv.lowStockAlertAt) inv.lowStockAlertAt = now;
-          if (inv.acknowledgedAtStockQty !== undefined && inv.acknowledgedAtStockQty !== null && inv.stockQty < Number(inv.acknowledgedAtStockQty)) {
-            delete inv.acknowledgedAtStockQty;
+
+      this.data.orders.unshift(order);
+      this._recordOrderNotificationInMemory({
+        order,
+        eventType: 'new_order',
+        now,
+      });
+      if (orderType === 'dine_in' && cleanTable) {
+        this._upsertTableSessionInMemory({
+          tableLabel: cleanTable,
+          user,
+          guestName: cleanName,
+          source: 'dine_in_order',
+          orderId,
+          now,
+        });
+      }
+      await this.persist();
+      return {
+        order,
+        orderAccessToken: this.signOrderAccessToken(order.id),
+        user: user ? this.sanitizeUser(this.findUserById(user.uid)) : null,
+      };
+    });
+  }
+
+  async createPendingRazorpayOrder({
+    user = null,
+    items,
+    orderType = 'delivery',
+    tableNumber = '',
+    deliveryAddress = '',
+    customerName = '',
+    customerPhone = '',
+    paymentChannel = 'online',
+    notes = '',
+    promoCode = '',
+    redeemPoints = 0,
+    idempotencyKey = '',
+    config = getRazorpayConfig(),
+    sdkClient = null,
+  }) {
+    if (!config?.configured) {
+      const err = new Error(config?.message || 'Payment setup incomplete');
+      err.statusCode = config?.liveBlocked ? 403 : 503;
+      throw err;
+    }
+    if (this.data.settings.acceptingOrders === false) {
+      throw new Error('Online ordering is temporarily paused by the kitchen.');
+    }
+
+    const cleanName = String(customerName || user?.displayName || '').trim();
+    if (cleanName.length < 2) {
+      throw new Error('Please provide a customer name for the order.');
+    }
+    if (!['delivery', 'pickup', 'dine_in'].includes(orderType)) {
+      throw new Error('Please select delivery, pickup, or dine-in.');
+    }
+    if (orderType === 'delivery' && String(deliveryAddress || user?.address || '').trim().length < 5) {
+      throw new Error('Please enter a complete delivery address.');
+    }
+
+    const availablePoints = user ? user.loyaltyPoints || 0 : 0;
+    const totals = calculateCartTotals(items, this.data.menuItems, {
+      orderType,
+      promoCode,
+      redeemPoints,
+      availablePoints,
+      settings: this.data.settings,
+    });
+    if (!Number.isInteger(totals.totalPaise) || totals.totalPaise < 100) {
+      throw new Error('Order total must be at least ₹1.00 for online Razorpay checkout.');
+    }
+
+    const normalizedChannel = ['online', 'card', 'netbanking', 'upi', 'wallet'].includes(
+      String(paymentChannel || '').trim().toLowerCase()
+    )
+      ? String(paymentChannel).trim().toLowerCase()
+      : 'online';
+    const cleanChannelLabel =
+      normalizedChannel === 'card'
+        ? 'Credit / Debit Card'
+        : normalizedChannel === 'netbanking'
+          ? 'Net-Banking'
+          : normalizedChannel === 'upi'
+            ? 'UPI'
+            : normalizedChannel === 'wallet'
+              ? 'Wallet'
+              : 'Online (Razorpay)';
+
+    const cleanIdempotencyKey = String(idempotencyKey || '').trim().slice(0, 80);
+    const cartSignature = this.buildCartSignature({
+      items,
+      orderType,
+      tableNumber,
+      promoCode,
+      redeemPoints,
+    });
+    const inFlightKey = `${user?.uid || 'guest'}:${cleanIdempotencyKey || cartSignature}:${config.mode}`;
+
+    if (this.inFlightPaymentRequests.has(inFlightKey)) {
+      return this.inFlightPaymentRequests.get(inFlightKey);
+    }
+
+    const job = (async () => {
+      const existingMatch = await this.runTransaction(async () => {
+        const actorUid = user ? user.uid : 'guest';
+        const match = (this.data.orders || []).find((o) => {
+          if (o.paymentMethod !== 'razorpay') return false;
+          if (o.paymentStatus !== 'pending') return false;
+          if (o.kitchenStatus === 'cancelled' || o.status === 'cancelled') return false;
+          if ((o.userId || 'guest') !== actorUid) return false;
+          if (o.mode !== config.mode) return false;
+          if (!o.razorpayOrderId) return false;
+          if (o.cartSignature !== cartSignature || o.amountPaise !== totals.totalPaise) return false;
+          if (cleanIdempotencyKey && o.idempotencyKey === cleanIdempotencyKey) return true;
+          const ageMs = Date.now() - Date.parse(o.createdAt || '');
+          return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 60 * 1000;
+        });
+
+        if (!match) return null;
+        const cleanTable = orderType === 'dine_in' ? normalizeTableLabel(tableNumber) : '';
+        const cleanNotes = String(notes || '').trim();
+        const mergedNotes = cleanTable && !cleanNotes.toLowerCase().includes(cleanTable.toLowerCase())
+          ? `[${cleanTable}]${cleanNotes ? ` ${cleanNotes}` : ''}`
+          : cleanNotes;
+        match.customerName = cleanName.slice(0, 80);
+        match.customerPhone = String(customerPhone || user?.phone || match.customerPhone || '').slice(0, 30);
+        match.payerPhone = normalizePhoneNumber(match.customerPhone) || match.customerPhone;
+        match.paymentChannel = normalizedChannel;
+        match.paymentInstrument = cleanChannelLabel;
+        match.deliveryAddress = orderType === 'delivery' ? String(deliveryAddress || user?.address || '').trim().slice(0, 240) : '';
+        match.notes = mergedNotes.slice(0, 300);
+        match.updatedAt = new Date().toISOString();
+        await this.persist();
+        return {
+          reused: true,
+          order: match,
+          orderAccessToken: this.signOrderAccessToken(match.id),
+          razorpayOrder: {
+            id: match.razorpayOrderId,
+            amount: match.amountPaise,
+            currency: match.currency,
+            receipt: match.id,
+          },
+          checkoutOptions: {
+            key: config.keyId,
+            amount: match.amountPaise,
+            currency: match.currency,
+            name: this.data.settings?.restaurantName || 'Pier 25',
+            description: `${match.itemCount} item${match.itemCount === 1 ? '' : 's'} · Order ${match.id}`,
+            order_id: match.razorpayOrderId,
+            mode: config.mode,
+            paymentChannel: normalizedChannel,
+            prefill: {
+              name: match.customerName,
+              email: match.customerEmail || '',
+              contact: match.customerPhone || '',
+              ...(normalizedChannel === 'card' || normalizedChannel === 'netbanking'
+                ? { method: normalizedChannel }
+                : {}),
+            },
+            notes: {
+              internalOrderId: match.id,
+              paymentChannel: normalizedChannel,
+            },
+          },
+        };
+      });
+
+      if (existingMatch) {
+        return existingMatch;
+      }
+
+      const client = createRazorpayClient(config, sdkClient);
+      const orderId = `ORD-${randomBytes(3).toString('hex').toUpperCase()}`;
+      const rzpOrder = await createGatewayOrder({
+        client,
+        amountPaise: totals.totalPaise,
+        currency: 'INR',
+        receipt: orderId,
+        notes: {
+          internalOrderId: orderId,
+          orderType,
+          mode: config.mode,
+        },
+      });
+
+      return this.runTransaction(async () => {
+        const now = new Date().toISOString();
+        const cleanTable = orderType === 'dine_in' ? normalizeTableLabel(tableNumber) : '';
+        const cleanPhone = String(customerPhone || user?.phone || '').trim().slice(0, 30);
+        const cleanNotes = String(notes || '').trim();
+        const mergedNotes = cleanTable && !cleanNotes.toLowerCase().includes(cleanTable.toLowerCase())
+          ? `[${cleanTable}]${cleanNotes ? ` ${cleanNotes}` : ''}`
+          : cleanNotes;
+
+        const order = {
+          id: orderId,
+          userId: user ? user.uid : 'guest',
+          customerName: cleanName.slice(0, 80),
+          customerEmail: user?.email || '',
+          customerPhone: cleanPhone,
+          orderType,
+          tableNumber: cleanTable,
+          deliveryAddress: orderType === 'delivery' ? String(deliveryAddress || user?.address || '').trim().slice(0, 240) : '',
+          notes: mergedNotes.slice(0, 300),
+          items: totals.lineItems,
+          itemPriceSnapshot: this._buildItemSnapshot(totals, now),
+          itemCount: totals.itemCount,
+          subtotal: totals.subtotal,
+          subtotalPaise: totals.subtotalPaise,
+          promoCode: totals.promoCode,
+          promoDiscount: totals.promoDiscount,
+          promoDiscountPaise: totals.promoDiscountPaise,
+          loyaltyDiscount: totals.loyaltyDiscount,
+          loyaltyDiscountPaise: totals.loyaltyDiscountPaise,
+          pointsRedeemed: totals.pointsRedeemed,
+          tax: totals.tax,
+          taxPaise: totals.taxPaise,
+          deliveryFee: totals.deliveryFee,
+          deliveryFeePaise: totals.deliveryFeePaise,
+          total: totals.total,
+          amountPaise: totals.totalPaise,
+          currency: 'INR',
+          pointsEarned: user ? totals.pointsEarned : 0,
+          loyaltySettled: false,
+          inventoryDeducted: false,
+          paymentMethod: 'razorpay',
+          paymentChannel: normalizedChannel,
+          paymentInstrument: cleanChannelLabel,
+          payerPhone: normalizePhoneNumber(cleanPhone) || cleanPhone,
+          paymentStatus: 'pending',
+          paymentReference: rzpOrder.id,
+          razorpayOrderId: rzpOrder.id,
+          razorpayPaymentId: '',
+          mode: config.mode,
+          cartSignature,
+          idempotencyKey: cleanIdempotencyKey,
+          kitchenStatus: 'awaiting_acceptance',
+          status: 'awaiting_acceptance',
+          needsStaffReview: false,
+          staffReviewReason: '',
+          processedWebhookEventIds: [],
+          estimatedMinutes: Math.max(12, Math.min(45, 10 + totals.itemCount * 3)),
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        if (user?.uid && cleanPhone) {
+          const targetUser = this.findUserById(user.uid);
+          if (targetUser && !targetUser.phone) {
+            targetUser.phone = cleanPhone;
+            targetUser.updatedAt = now;
           }
         }
-        inv.updatedAt = now;
+
+        this.data.orders.unshift(order);
+        this._recordOrderNotificationInMemory({
+          order,
+          eventType: 'new_order',
+          now,
+        });
+        this._upsertPaymentRecordInMemory({
+          internalOrderId: order.id,
+          razorpayOrderId: rzpOrder.id,
+          razorpayPaymentId: '',
+          amountPaise: totals.totalPaise,
+          currency: 'INR',
+          mode: config.mode,
+          paymentStatus: 'pending',
+          gatewayStatus: rzpOrder.status || 'created',
+          lastError: '',
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await this.persist();
+        return {
+          reused: false,
+          order,
+          orderAccessToken: this.signOrderAccessToken(order.id),
+          razorpayOrder: {
+            id: rzpOrder.id,
+            amount: rzpOrder.amount ?? totals.totalPaise,
+            currency: rzpOrder.currency || 'INR',
+            receipt: orderId,
+          },
+          checkoutOptions: {
+            key: config.keyId,
+            amount: totals.totalPaise,
+            currency: 'INR',
+            name: this.data.settings?.restaurantName || 'Pier 25',
+            description: `${order.itemCount} item${order.itemCount === 1 ? '' : 's'} · Order ${order.id}`,
+            order_id: rzpOrder.id,
+            mode: config.mode,
+            paymentChannel: normalizedChannel,
+            prefill: {
+              name: order.customerName,
+              email: order.customerEmail || '',
+              contact: order.customerPhone || '',
+              ...(normalizedChannel === 'card' || normalizedChannel === 'netbanking'
+                ? { method: normalizedChannel }
+                : {}),
+            },
+            notes: {
+              internalOrderId: order.id,
+              paymentChannel: normalizedChannel,
+            },
+          },
+        };
+      });
+    })();
+
+    this.inFlightPaymentRequests.set(inFlightKey, job);
+    try {
+      return await job;
+    } finally {
+      this.inFlightPaymentRequests.delete(inFlightKey);
+    }
+  }
+
+  _finalizePaidOrderInMemory({ order, payment, webhookEventId = '', now = new Date().toISOString() }) {
+    if (!order) return { order: null, newlyPaid: false };
+    const cleanPaymentId = String(payment?.id || order.razorpayPaymentId || '').trim();
+    const details = extractPaymentDetails({ payment, order });
+    order.paymentChannel = details.paymentChannel;
+    order.paymentInstrument = details.paymentInstrument;
+    order.payerPhone = details.payerPhone || order.payerPhone || order.customerPhone || '';
+    if (details.payerPhoneDisplay && !String(order.customerPhone || '').trim()) {
+      order.customerPhone = details.payerPhoneDisplay;
+    } else if (details.payerPhone && !String(order.customerPhone || '').trim()) {
+      order.customerPhone = details.payerPhone;
+    }
+    if (webhookEventId) {
+      if (!Array.isArray(order.processedWebhookEventIds)) order.processedWebhookEventIds = [];
+      if (!order.processedWebhookEventIds.includes(webhookEventId)) {
+        order.processedWebhookEventIds.push(webhookEventId);
       }
     }
 
-    if (user) {
-      const storedUser = this.findUserById(user.uid);
-      if (storedUser) {
-        storedUser.loyaltyPoints = Math.max(0, (storedUser.loyaltyPoints || 0) - totals.pointsRedeemed + totals.pointsEarned);
-        storedUser.totalLoyaltyEarned = Math.max(
-          storedUser.loyaltyPoints,
-          Number(storedUser.totalLoyaltyEarned ?? 0) + totals.pointsEarned
-        );
-        storedUser.totalOrders = (storedUser.totalOrders || 0) + 1;
-        storedUser.updatedAt = now;
+    const alreadySettled =
+      order.paymentStatus === 'paid' ||
+      order.paymentStatus === 'refund_pending' ||
+      order.paymentStatus === 'refunded';
+
+    if (alreadySettled) {
+      if (cleanPaymentId && !order.razorpayPaymentId) {
+        order.razorpayPaymentId = cleanPaymentId;
+        order.paymentReference = cleanPaymentId;
+      }
+      this._upsertPaymentRecordInMemory({
+        internalOrderId: order.id,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: order.razorpayPaymentId,
+        amountPaise: order.amountPaise,
+        currency: order.currency || 'INR',
+        mode: order.mode || 'test',
+        paymentStatus: order.paymentStatus,
+        gatewayStatus: 'captured',
+        paidAt: order.paidAt || now,
+        updatedAt: now,
+        processedWebhookEventIds: webhookEventId ? [webhookEventId] : [],
+      });
+      return { order, newlyPaid: false };
+    }
+
+    const menuMap = new Map((this.data.menuItems || []).map((m) => [m.id, m]));
+    const unavailableNames = [];
+    for (const line of order.items || []) {
+      const dish = menuMap.get(line.id);
+      if (!dish || dish.available === false || dish.stockStatus === 'out_of_stock') {
+        unavailableNames.push(line.name);
       }
     }
 
-    this.data.orders.unshift(order);
-    if (orderType === 'dine_in' && cleanTable) {
+    if (unavailableNames.length > 0) {
+      order.needsStaffReview = true;
+      order.staffReviewReason = `Items unavailable after payment capture: ${unavailableNames.join(', ')}. Do not substitute without guest approval.`;
+    }
+
+    order.paymentStatus = 'paid';
+    if (cleanPaymentId) {
+      order.razorpayPaymentId = cleanPaymentId;
+      order.paymentReference = cleanPaymentId;
+    }
+    order.lastGatewayStatus = 'captured';
+    order.lastPaymentError = '';
+    order.paidAt = order.paidAt || now;
+    order.updatedAt = now;
+
+    if (!order.inventoryDeducted && unavailableNames.length === 0) {
+      this._deductOrderInventoryInMemory(order.items, now);
+      order.inventoryDeducted = true;
+    }
+
+    const settledUser = this._settleLoyaltyInMemory(order, now);
+    const targetUser = settledUser || (order.userId && order.userId !== 'guest' ? this.findUserById(order.userId) : null);
+    if (targetUser && order.customerPhone && !targetUser.phone) {
+      targetUser.phone = order.customerPhone;
+      targetUser.updatedAt = now;
+    }
+
+    this._markOrderNotificationsReadInMemory(order.id, { eventType: 'new_order', now });
+    this._recordOrderNotificationInMemory({
+      order,
+      eventType: 'payment_completed',
+      now,
+    });
+
+    if (order.orderType === 'dine_in' && order.tableNumber) {
       this._upsertTableSessionInMemory({
-        tableLabel: cleanTable,
-        user,
-        guestName: cleanName,
+        tableLabel: order.tableNumber,
+        user: targetUser,
+        guestName: order.customerName,
         source: 'dine_in_order',
-        orderId,
+        orderId: order.id,
         now,
       });
     }
-    await this.persist();
-    return {
-      order,
-      user: user ? this.sanitizeUser(this.findUserById(user.uid)) : null,
-    };
+
+    this._upsertPaymentRecordInMemory({
+      internalOrderId: order.id,
+      razorpayOrderId: order.razorpayOrderId,
+      razorpayPaymentId: order.razorpayPaymentId,
+      amountPaise: order.amountPaise,
+      currency: order.currency || 'INR',
+      mode: order.mode || 'test',
+      paymentStatus: 'paid',
+      gatewayStatus: 'captured',
+      lastError: '',
+      paidAt: order.paidAt,
+      updatedAt: now,
+      processedWebhookEventIds: webhookEventId ? [webhookEventId] : [],
+    });
+
+    return { order, newlyPaid: true, user: targetUser, payment, paymentDetails: details };
+  }
+
+  async _completePaymentPhoneDispatch(
+    orderId,
+    { payment = null, env = process.env, sendFetch = globalThis.fetch } = {}
+  ) {
+    const orderSnapshot = (this.data.orders || []).find((o) => o.id === orderId);
+    if (!orderSnapshot) return null;
+    const result = await dispatchPaymentPhoneNotification({
+      order: orderSnapshot,
+      payment,
+      env,
+      sendFetch,
+    });
+    return this.runTransaction(async () => {
+      const order = (this.data.orders || []).find((o) => o.id === orderId);
+      if (!order) return result;
+      order.phoneNotification = result;
+      const linkedNotif = (this.data.orderNotifications || []).find(
+        (n) => n.orderId === order.id && n.eventType === 'payment_completed'
+      );
+      if (linkedNotif) {
+        linkedNotif.payerPhone = order.payerPhone || order.customerPhone || '';
+        linkedNotif.paymentChannel = order.paymentChannel || '';
+        linkedNotif.paymentInstrument = order.paymentInstrument || '';
+        linkedNotif.phoneNotification = result;
+      }
+      await this.persist();
+      return result;
+    });
+  }
+
+  async resendOrderPaymentPhoneNotification(
+    orderId,
+    { user = null, orderAccessToken = '', env = process.env, sendFetch = globalThis.fetch } = {}
+  ) {
+    const orderSnapshot = (this.data.orders || []).find((o) => o.id === orderId);
+    this.assertOrderAccess(orderSnapshot, user, orderAccessToken);
+    if (orderSnapshot.paymentStatus !== 'paid') {
+      throw new Error('Payment confirmation notification is available once payment is paid.');
+    }
+    const phoneNotification = await this._completePaymentPhoneDispatch(orderSnapshot.id, { env, sendFetch });
+    const latestOrder = (this.data.orders || []).find((o) => o.id === orderId);
+    return { order: latestOrder, phoneNotification };
+  }
+
+  async verifyRazorpayPayment({
+    orderId = '',
+    razorpayOrderId = '',
+    razorpayPaymentId = '',
+    razorpaySignature = '',
+    user = null,
+    orderAccessToken = '',
+    config = getRazorpayConfig(),
+    sdkClient = null,
+    notificationEnv = process.env,
+    sendFetch = globalThis.fetch,
+  }) {
+    if (!config?.configured) {
+      const err = new Error(config?.message || 'Payment setup incomplete');
+      err.statusCode = config?.liveBlocked ? 403 : 503;
+      throw err;
+    }
+
+    const orderSnapshot = (this.data.orders || []).find(
+      (o) => (orderId && o.id === orderId) || (!orderId && razorpayOrderId && o.razorpayOrderId === razorpayOrderId)
+    );
+    this.assertOrderAccess(orderSnapshot, user, orderAccessToken);
+
+    if (orderSnapshot.paymentMethod !== 'razorpay' || !orderSnapshot.razorpayOrderId) {
+      const err = new Error('This order is not linked to a Razorpay Checkout session.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const client = createRazorpayClient(config, sdkClient);
+    const verification = await verifyCapturedPaymentFromGateway({
+      client,
+      expectedRazorpayOrderId: orderSnapshot.razorpayOrderId,
+      razorpayPaymentId,
+      submittedRazorpayOrderId: razorpayOrderId,
+      razorpaySignature,
+      keySecret: config.keySecret,
+      expectedAmountPaise: orderSnapshot.amountPaise,
+      expectedCurrency: orderSnapshot.currency || 'INR',
+      requireSignature: true,
+    });
+
+    const outcome = await this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderSnapshot.id);
+      const now = new Date().toISOString();
+
+      if (verification.state === 'paid') {
+        const finalized = this._finalizePaidOrderInMemory({ order, payment: verification.payment, now });
+        await this.persist();
+        const ownerUser = order.userId && order.userId !== 'guest' ? this.findUserById(order.userId) : null;
+        return {
+          newlyPaid: finalized.newlyPaid,
+          status: 'paid',
+          verified: true,
+          message: 'Payment captured and verified.',
+          order,
+          user: ownerUser ? this.sanitizeUser(ownerUser) : null,
+        };
+      }
+
+      if (verification.state === 'failed') {
+        if (order.paymentStatus === 'pending') {
+          order.paymentStatus = 'failed';
+          order.razorpayPaymentId = verification.payment?.id || order.razorpayPaymentId;
+          order.lastGatewayStatus = verification.gatewayStatus || 'failed';
+          order.lastPaymentError = verification.message || 'Payment failed at Razorpay.';
+          order.failedAt = now;
+          order.updatedAt = now;
+          this._upsertPaymentRecordInMemory({
+            internalOrderId: order.id,
+            razorpayOrderId: order.razorpayOrderId,
+            razorpayPaymentId: order.razorpayPaymentId,
+            amountPaise: order.amountPaise,
+            currency: order.currency || 'INR',
+            mode: order.mode || 'test',
+            paymentStatus: 'failed',
+            gatewayStatus: verification.gatewayStatus || 'failed',
+            lastError: order.lastPaymentError,
+            failedAt: now,
+            updatedAt: now,
+          });
+          await this.persist();
+        }
+        return {
+          status: order.paymentStatus,
+          verified: false,
+          message: verification.message || 'Payment failed.',
+          order,
+        };
+      }
+
+      if (verification.state === 'refunded') {
+        order.paymentStatus = 'refunded';
+        order.razorpayPaymentId = verification.payment?.id || order.razorpayPaymentId;
+        order.lastGatewayStatus = 'refunded';
+        order.refundedAt = order.refundedAt || now;
+        order.updatedAt = now;
+        this._upsertPaymentRecordInMemory({
+          internalOrderId: order.id,
+          razorpayOrderId: order.razorpayOrderId,
+          razorpayPaymentId: order.razorpayPaymentId,
+          amountPaise: order.amountPaise,
+          currency: order.currency || 'INR',
+          mode: order.mode || 'test',
+          paymentStatus: 'refunded',
+          gatewayStatus: 'refunded',
+          refundedAt: order.refundedAt,
+          updatedAt: now,
+        });
+        await this.persist();
+        return {
+          status: 'refunded',
+          verified: false,
+          message: verification.message,
+          order,
+        };
+      }
+
+      // Authorized or created -> do NOT mark paid; retain pending for capture confirmation
+      order.razorpayPaymentId = verification.payment?.id || order.razorpayPaymentId;
+      order.lastGatewayStatus = verification.gatewayStatus || 'authorized';
+      order.updatedAt = now;
+      this._upsertPaymentRecordInMemory({
+        internalOrderId: order.id,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: order.razorpayPaymentId,
+        amountPaise: order.amountPaise,
+        currency: order.currency || 'INR',
+        mode: order.mode || 'test',
+        paymentStatus: order.paymentStatus,
+        gatewayStatus: order.lastGatewayStatus,
+        updatedAt: now,
+      });
+      await this.persist();
+      return {
+        status: 'pending',
+        verified: false,
+        verifying: true,
+        message: verification.message || 'Verifying payment',
+        order,
+      };
+    });
+
+    if (outcome?.newlyPaid && outcome.order) {
+      await this._completePaymentPhoneDispatch(outcome.order.id, {
+        payment: verification.payment,
+        env: notificationEnv,
+        sendFetch,
+      }).catch(() => {});
+      outcome.order = this.data.orders.find((o) => o.id === outcome.order.id) || outcome.order;
+    }
+    delete outcome?.newlyPaid;
+    return outcome;
+  }
+
+  async syncOrderPaymentStatus({
+    orderId,
+    user = null,
+    orderAccessToken = '',
+    refresh = true,
+    config = getRazorpayConfig(),
+    sdkClient = null,
+    notificationEnv = process.env,
+    sendFetch = globalThis.fetch,
+  }) {
+    const orderSnapshot = (this.data.orders || []).find((o) => o.id === orderId);
+    this.assertOrderAccess(orderSnapshot, user, orderAccessToken);
+
+    const paymentRecord = (this.data.paymentRecords || []).find((r) => r.internalOrderId === orderSnapshot.id) || null;
+    if (
+      !refresh ||
+      orderSnapshot.paymentMethod !== 'razorpay' ||
+      !orderSnapshot.razorpayOrderId ||
+      !config?.configured ||
+      orderSnapshot.paymentStatus === 'paid' ||
+      orderSnapshot.paymentStatus === 'refunded'
+    ) {
+      return {
+        order: orderSnapshot,
+        paymentRecord,
+        refreshed: false,
+      };
+    }
+
+    const client = createRazorpayClient(config, sdkClient);
+    let candidatePayment = null;
+
+    if (orderSnapshot.razorpayPaymentId) {
+      candidatePayment = await client.payments.fetch(orderSnapshot.razorpayPaymentId).catch(() => null);
+    }
+    if (!candidatePayment && typeof client.orders?.fetchPayments === 'function') {
+      const orderPayments = await client.orders.fetchPayments(orderSnapshot.razorpayOrderId).catch(() => null);
+      const list = Array.isArray(orderPayments?.items) ? orderPayments.items : [];
+      candidatePayment =
+        list.find((p) => String(p.status).toLowerCase() === 'captured') ||
+        list.find((p) => String(p.status).toLowerCase() === 'authorized') ||
+        list[0] ||
+        null;
+    }
+
+    if (!candidatePayment) {
+      return {
+        order: orderSnapshot,
+        paymentRecord,
+        refreshed: true,
+        status: orderSnapshot.paymentStatus,
+        message:
+          orderSnapshot.paymentStatus === 'pending'
+            ? 'Verifying payment: awaiting payment confirmation from Razorpay.'
+            : orderSnapshot.lastPaymentError || '',
+      };
+    }
+
+    const verification = await verifyCapturedPaymentFromGateway({
+      client: { payments: { fetch: async () => candidatePayment } },
+      expectedRazorpayOrderId: orderSnapshot.razorpayOrderId,
+      razorpayPaymentId: candidatePayment.id,
+      submittedRazorpayOrderId: candidatePayment.order_id,
+      expectedAmountPaise: orderSnapshot.amountPaise,
+      expectedCurrency: orderSnapshot.currency || 'INR',
+      requireSignature: false,
+    });
+
+    const outcome = await this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderSnapshot.id);
+      const now = new Date().toISOString();
+
+      if (verification.state === 'paid') {
+        const finalized = this._finalizePaidOrderInMemory({ order, payment: verification.payment, now });
+        await this.persist();
+        const ownerUser = order.userId && order.userId !== 'guest' ? this.findUserById(order.userId) : null;
+        return {
+          newlyPaid: finalized.newlyPaid,
+          order,
+          paymentRecord: this.data.paymentRecords.find((r) => r.internalOrderId === order.id) || null,
+          refreshed: true,
+          status: 'paid',
+          user: ownerUser ? this.sanitizeUser(ownerUser) : null,
+          message: 'Payment captured and verified.',
+        };
+      }
+
+      if (verification.state === 'failed' && order.paymentStatus === 'pending') {
+        order.paymentStatus = 'failed';
+        order.razorpayPaymentId = verification.payment?.id || order.razorpayPaymentId;
+        order.lastGatewayStatus = 'failed';
+        order.lastPaymentError = verification.message || 'Payment failed.';
+        order.failedAt = now;
+        order.updatedAt = now;
+        this._upsertPaymentRecordInMemory({
+          internalOrderId: order.id,
+          razorpayOrderId: order.razorpayOrderId,
+          razorpayPaymentId: order.razorpayPaymentId,
+          amountPaise: order.amountPaise,
+          currency: order.currency || 'INR',
+          mode: order.mode || 'test',
+          paymentStatus: 'failed',
+          gatewayStatus: 'failed',
+          lastError: order.lastPaymentError,
+          failedAt: now,
+          updatedAt: now,
+        });
+        await this.persist();
+      } else {
+        order.razorpayPaymentId = verification.payment?.id || order.razorpayPaymentId;
+        order.lastGatewayStatus = verification.gatewayStatus || order.lastGatewayStatus;
+        order.updatedAt = now;
+        await this.persist();
+      }
+
+      return {
+        order,
+        paymentRecord: this.data.paymentRecords.find((r) => r.internalOrderId === order.id) || null,
+        refreshed: true,
+        status: order.paymentStatus,
+        message: verification.message || 'Verifying payment',
+      };
+    });
+
+    if (outcome?.newlyPaid && outcome.order) {
+      await this._completePaymentPhoneDispatch(outcome.order.id, {
+        payment: verification.payment,
+        env: notificationEnv,
+        sendFetch,
+      }).catch(() => {});
+      outcome.order = this.data.orders.find((o) => o.id === outcome.order.id) || outcome.order;
+    }
+    delete outcome?.newlyPaid;
+    return outcome;
+  }
+
+  async recordCheckoutAttemptFailure({
+    orderId,
+    reason = '',
+    gatewayStatus = 'failed',
+    razorpayPaymentId = '',
+    user = null,
+    orderAccessToken = '',
+  }) {
+    const orderSnapshot = (this.data.orders || []).find((o) => o.id === orderId);
+    this.assertOrderAccess(orderSnapshot, user, orderAccessToken);
+
+    return this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderId);
+      const now = new Date().toISOString();
+
+      if (['paid', 'refund_pending', 'refunded'].includes(order.paymentStatus)) {
+        return { order, ignored: true };
+      }
+
+      const cleanReason = String(reason || '').trim().slice(0, 240);
+      const cleanPaymentId = String(razorpayPaymentId || '').trim().slice(0, 80);
+      if (cleanPaymentId && !order.razorpayPaymentId) {
+        order.razorpayPaymentId = cleanPaymentId;
+      }
+
+      if (gatewayStatus === 'dismissed') {
+        order.lastGatewayStatus = 'dismissed';
+        order.lastPaymentError = cleanReason || 'Checkout closed before payment completion.';
+        order.updatedAt = now;
+      } else if (order.paymentStatus === 'pending') {
+        order.paymentStatus = 'failed';
+        order.lastGatewayStatus = 'failed';
+        order.lastPaymentError = cleanReason || 'Payment attempt failed.';
+        order.failedAt = now;
+        order.updatedAt = now;
+      }
+
+      this._upsertPaymentRecordInMemory({
+        internalOrderId: order.id,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: order.razorpayPaymentId,
+        amountPaise: order.amountPaise,
+        currency: order.currency || 'INR',
+        mode: order.mode || 'test',
+        paymentStatus: order.paymentStatus,
+        gatewayStatus: order.lastGatewayStatus || gatewayStatus,
+        lastError: order.lastPaymentError || cleanReason,
+        ...(order.failedAt ? { failedAt: order.failedAt } : {}),
+        updatedAt: now,
+      });
+      await this.persist();
+      return { order };
+    });
+  }
+
+  async processRazorpayWebhookEvent({
+    eventId = '',
+    payload,
+    notificationEnv = process.env,
+    sendFetch = globalThis.fetch,
+  }) {
+    const eventType = String(payload?.event || '').trim();
+    const cleanEventId = String(eventId || payload?.id || '').trim();
+
+    let webhookPaidPayment = null;
+    let webhookNewlyPaidOrderId = '';
+
+    const outcome = await this.runTransaction(async () => {
+      if (!Array.isArray(this.data.processedWebhookEvents)) {
+        this.data.processedWebhookEvents = [];
+      }
+      if (cleanEventId && this.data.processedWebhookEvents.some((e) => e.eventId === cleanEventId)) {
+        return {
+          duplicate: true,
+          eventId: cleanEventId,
+          eventType,
+          action: 'ignored_duplicate',
+        };
+      }
+
+      const now = new Date().toISOString();
+      const paymentEntity = payload?.payload?.payment?.entity || null;
+      const orderEntity = payload?.payload?.order?.entity || null;
+      const refundEntity = payload?.payload?.refund?.entity || null;
+
+      const lookupRzpOrderId = String(
+        paymentEntity?.order_id || orderEntity?.id || ''
+      ).trim();
+      const lookupPaymentId = String(
+        paymentEntity?.id || refundEntity?.payment_id || ''
+      ).trim();
+      const lookupInternalOrderId = String(
+        paymentEntity?.notes?.internalOrderId || orderEntity?.notes?.internalOrderId || ''
+      ).trim();
+
+      const order = (this.data.orders || []).find(
+        (o) =>
+          (lookupRzpOrderId && o.razorpayOrderId === lookupRzpOrderId) ||
+          (lookupPaymentId && o.razorpayPaymentId === lookupPaymentId) ||
+          (lookupInternalOrderId && o.id === lookupInternalOrderId)
+      );
+
+      let action = 'recorded_unmatched';
+
+      if (order) {
+        if (!Array.isArray(order.processedWebhookEventIds)) {
+          order.processedWebhookEventIds = [];
+        }
+        if (cleanEventId && !order.processedWebhookEventIds.includes(cleanEventId)) {
+          order.processedWebhookEventIds.push(cleanEventId);
+        }
+
+        if (eventType === 'payment.captured' && paymentEntity) {
+          const validOrderMatch = String(paymentEntity.order_id || '').trim() === order.razorpayOrderId;
+          const validAmount = Number(paymentEntity.amount) === Number(order.amountPaise);
+          const validCurrency = String(paymentEntity.currency || 'INR').toUpperCase() === String(order.currency || 'INR').toUpperCase();
+          if (validOrderMatch && validAmount && validCurrency && String(paymentEntity.status).toLowerCase() === 'captured') {
+            const fin = this._finalizePaidOrderInMemory({
+              order,
+              payment: paymentEntity,
+              webhookEventId: cleanEventId,
+              now,
+            });
+            if (fin.newlyPaid) {
+              webhookPaidPayment = paymentEntity;
+              webhookNewlyPaidOrderId = order.id;
+            }
+            action = 'marked_paid';
+          } else {
+            action = 'ignored_mismatch';
+          }
+        } else if (eventType === 'order.paid' && orderEntity) {
+          const validOrderMatch = String(orderEntity.id || '').trim() === order.razorpayOrderId;
+          const paidAmount = Number(orderEntity.amount_paid ?? orderEntity.amount ?? 0);
+          const validAmount = paidAmount >= Number(order.amountPaise);
+          const paymentCapturedOrAbsent = !paymentEntity || String(paymentEntity.status).toLowerCase() === 'captured';
+          if (validOrderMatch && validAmount && String(orderEntity.status).toLowerCase() === 'paid' && paymentCapturedOrAbsent) {
+            const pObj = paymentEntity || { id: order.razorpayPaymentId || `rzp-ord-${order.razorpayOrderId}`, status: 'captured' };
+            const fin = this._finalizePaidOrderInMemory({
+              order,
+              payment: pObj,
+              webhookEventId: cleanEventId,
+              now,
+            });
+            if (fin.newlyPaid) {
+              webhookPaidPayment = pObj;
+              webhookNewlyPaidOrderId = order.id;
+            }
+            action = 'marked_paid';
+          } else {
+            action = 'ignored_mismatch';
+          }
+        } else if (eventType === 'payment.authorized' && paymentEntity) {
+          if (order.paymentStatus === 'pending') {
+            order.razorpayPaymentId = paymentEntity.id || order.razorpayPaymentId;
+            order.lastGatewayStatus = 'authorized';
+            order.updatedAt = now;
+            this._upsertPaymentRecordInMemory({
+              internalOrderId: order.id,
+              razorpayOrderId: order.razorpayOrderId,
+              razorpayPaymentId: order.razorpayPaymentId,
+              amountPaise: order.amountPaise,
+              currency: order.currency || 'INR',
+              mode: order.mode || 'test',
+              paymentStatus: 'pending',
+              gatewayStatus: 'authorized',
+              updatedAt: now,
+              processedWebhookEventIds: cleanEventId ? [cleanEventId] : [],
+            });
+            action = 'recorded_authorized';
+          } else {
+            action = 'ignored_out_of_order';
+          }
+        } else if (eventType === 'payment.failed' && paymentEntity) {
+          if (['paid', 'refund_pending', 'refunded'].includes(order.paymentStatus)) {
+            action = 'ignored_already_paid';
+          } else {
+            order.paymentStatus = 'failed';
+            order.razorpayPaymentId = paymentEntity.id || order.razorpayPaymentId;
+            order.lastGatewayStatus = 'failed';
+            order.lastPaymentError = paymentEntity.error_description || paymentEntity.error_reason || 'Payment failed';
+            order.failedAt = order.failedAt || now;
+            order.updatedAt = now;
+            this._upsertPaymentRecordInMemory({
+              internalOrderId: order.id,
+              razorpayOrderId: order.razorpayOrderId,
+              razorpayPaymentId: order.razorpayPaymentId,
+              amountPaise: order.amountPaise,
+              currency: order.currency || 'INR',
+              mode: order.mode || 'test',
+              paymentStatus: 'failed',
+              gatewayStatus: 'failed',
+              lastError: order.lastPaymentError,
+              failedAt: order.failedAt,
+              updatedAt: now,
+              processedWebhookEventIds: cleanEventId ? [cleanEventId] : [],
+            });
+            action = 'marked_failed';
+          }
+        } else if (eventType === 'refund.created' && refundEntity) {
+          if (order.paymentStatus !== 'refunded') {
+            order.paymentStatus = 'refund_pending';
+            order.refundId = refundEntity.id || order.refundId;
+            order.updatedAt = now;
+            this._upsertPaymentRecordInMemory({
+              internalOrderId: order.id,
+              razorpayOrderId: order.razorpayOrderId,
+              razorpayPaymentId: order.razorpayPaymentId,
+              paymentStatus: 'refund_pending',
+              gatewayStatus: 'refund_created',
+              updatedAt: now,
+              processedWebhookEventIds: cleanEventId ? [cleanEventId] : [],
+            });
+            action = 'marked_refund_pending';
+          }
+        } else if (eventType === 'refund.processed' && refundEntity) {
+          order.paymentStatus = 'refunded';
+          order.refundId = refundEntity.id || order.refundId;
+          order.refundedAt = order.refundedAt || now;
+          order.needsStaffReview = false;
+          order.updatedAt = now;
+          this._upsertPaymentRecordInMemory({
+            internalOrderId: order.id,
+            razorpayOrderId: order.razorpayOrderId,
+            razorpayPaymentId: order.razorpayPaymentId,
+            paymentStatus: 'refunded',
+            gatewayStatus: 'refunded',
+            refundedAt: order.refundedAt,
+            updatedAt: now,
+            processedWebhookEventIds: cleanEventId ? [cleanEventId] : [],
+          });
+          action = 'marked_refunded';
+        }
+      }
+
+      if (cleanEventId) {
+        this.data.processedWebhookEvents.push({
+          eventId: cleanEventId,
+          eventType,
+          internalOrderId: order?.id || '',
+          action,
+          processedAt: now,
+        });
+      }
+
+      await this.persist();
+      return {
+        duplicate: false,
+        eventId: cleanEventId,
+        eventType,
+        orderId: order?.id || null,
+        action,
+        order: order || null,
+      };
+    });
+
+    if (webhookNewlyPaidOrderId) {
+      await this._completePaymentPhoneDispatch(webhookNewlyPaidOrderId, {
+        payment: webhookPaidPayment,
+        env: notificationEnv,
+        sendFetch,
+      }).catch(() => {});
+      if (outcome && !outcome.duplicate) {
+        outcome.order = this.data.orders.find((o) => o.id === webhookNewlyPaidOrderId) || outcome.order;
+      }
+    }
+
+    return outcome;
+  }
+
+  async refundOrderPayment({ orderId, reason = '', actor, config = getRazorpayConfig(), sdkClient = null }) {
+    if (actor?.role !== 'owner') {
+      const err = new Error('Owner privileges required.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const orderSnapshot = (this.data.orders || []).find((o) => o.id === orderId);
+    if (!orderSnapshot) throw new Error('Order not found.');
+    if (orderSnapshot.paymentMethod !== 'razorpay') {
+      throw new Error('Only verified Razorpay payments can be refunded via Razorpay.');
+    }
+    if (!['paid', 'refund_pending'].includes(orderSnapshot.paymentStatus)) {
+      throw new Error('Only paid orders can be refunded.');
+    }
+    if (!orderSnapshot.razorpayPaymentId) {
+      throw new Error('Razorpay payment ID is not recorded for this order yet.');
+    }
+
+    const client = createRazorpayClient(config, sdkClient);
+    const refund = await client.payments.refund(orderSnapshot.razorpayPaymentId, {
+      amount: orderSnapshot.amountPaise,
+      notes: {
+        internalOrderId: orderSnapshot.id,
+        reason: String(reason || 'Order refund initiated by Pier 25').slice(0, 120),
+      },
+    });
+
+    return this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderId);
+      const now = new Date().toISOString();
+      const nextPayStatus = String(refund?.status || '').toLowerCase() === 'processed' ? 'refunded' : 'refund_pending';
+      order.paymentStatus = nextPayStatus;
+      order.refundId = refund?.id || order.refundId;
+      if (nextPayStatus === 'refunded') order.refundedAt = now;
+      order.needsStaffReview = false;
+      order.kitchenStatus = 'cancelled';
+      order.status = 'cancelled';
+      order.updatedAt = now;
+      this._upsertPaymentRecordInMemory({
+        internalOrderId: order.id,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: order.razorpayPaymentId,
+        amountPaise: order.amountPaise,
+        currency: order.currency || 'INR',
+        mode: order.mode || 'test',
+        paymentStatus: nextPayStatus,
+        gatewayStatus: refund?.status || 'refund_pending',
+        ...(order.refundedAt ? { refundedAt: order.refundedAt } : {}),
+        updatedAt: now,
+      });
+      await this.persist();
+      return { order, refund };
+    });
+  }
+
+  async markCodOrderPaid(orderId, actor) {
+    if (actor?.role !== 'owner') {
+      const err = new Error('Owner privileges required.');
+      err.statusCode = 403;
+      throw err;
+    }
+    return this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderId);
+      if (!order) throw new Error('Order not found.');
+      if (order.paymentMethod !== 'cash_on_delivery') {
+        throw new Error('Online Razorpay orders can only be marked paid after gateway capture verification.');
+      }
+      const now = new Date().toISOString();
+      order.paymentStatus = 'paid';
+      order.paidAt = order.paidAt || now;
+      order.updatedAt = now;
+      this._markOrderNotificationsReadInMemory(order.id, { eventType: 'new_order', now });
+      this._recordOrderNotificationInMemory({
+        order,
+        eventType: 'payment_completed',
+        now,
+      });
+      await this.persist();
+      return order;
+    });
+  }
+
+  async resolveStaffReview(orderId, { resolution = 'confirmed_with_guest', note = '' } = {}, actor) {
+    if (actor?.role !== 'owner') {
+      const err = new Error('Owner privileges required.');
+      err.statusCode = 403;
+      throw err;
+    }
+    return this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderId);
+      if (!order) throw new Error('Order not found.');
+      order.needsStaffReview = false;
+      order.staffReviewResolution = String(resolution || 'confirmed_with_guest').slice(0, 60);
+      if (note) {
+        order.staffReviewReason = `${order.staffReviewReason ? `${order.staffReviewReason} · ` : ''}Resolved: ${String(note).trim().slice(0, 140)}`;
+      }
+      order.updatedAt = new Date().toISOString();
+      await this.persist();
+      return order;
+    });
   }
 
   _upsertTableSessionInMemory({
@@ -2116,6 +3711,8 @@ export class RestaurantStore {
     partySize = null,
     source = 'qr_scanner',
     orderId = '',
+    qrCodeId = '',
+    lastScanId = '',
     now = new Date().toISOString(),
   }) {
     const meta = findFloorPlanTableMeta(tableLabel);
@@ -2136,6 +3733,7 @@ export class RestaurantStore {
     const cleanPartySize = Number.isFinite(Number(partySize)) && Number(partySize) >= 1
       ? Math.min(20, Math.round(Number(partySize)))
       : (existing?.partySize || meta.seats || 2);
+    const cleanQrId = normalizeQrCodeId(qrCodeId) || existing?.qrCodeId || buildTableQrCodeId(meta.id);
 
     const activeOrderIds = Array.isArray(existing?.activeOrderIds) ? [...existing.activeOrderIds] : [];
     if (orderId && !activeOrderIds.includes(orderId)) {
@@ -2147,6 +3745,8 @@ export class RestaurantStore {
         tableLabel: meta.label,
         zone: meta.zone,
         seats: meta.seats,
+        qrCodeId: cleanQrId,
+        ...(lastScanId ? { lastScanId } : {}),
         status: 'occupied',
         source:
           existing.source === 'qr_scanner' && cleanSource === 'dine_in_order'
@@ -2166,6 +3766,8 @@ export class RestaurantStore {
       tableLabel: meta.label,
       zone: meta.zone,
       seats: meta.seats,
+      qrCodeId: cleanQrId,
+      ...(lastScanId ? { lastScanId } : {}),
       status: 'occupied',
       source: cleanSource,
       userId: user?.uid || 'guest',
@@ -2179,46 +3781,516 @@ export class RestaurantStore {
     return session;
   }
 
-  async checkInTable({ tableLabel, user = null, guestName = '', partySize = null, source = 'qr_scanner' } = {}) {
-    const now = new Date().toISOString();
-    const session = this._upsertTableSessionInMemory({
+  getQrTableMappings() {
+    if (!Array.isArray(this.data.qrTableMappings) || this.data.qrTableMappings.length === 0) {
+      this.data.qrTableMappings = structuredClone(DEFAULT_QR_TABLE_MAPPINGS);
+    }
+    return this.data.qrTableMappings;
+  }
+
+  async upsertQrTableMapping({ qrCodeId = '', tableLabel = '' } = {}) {
+    return this.runTransaction(async () => {
+      const mappings = this.getQrTableMappings();
+      const meta = findFloorPlanTableMeta(tableLabel);
+      if (!meta) {
+        throw new Error('Please provide a valid table name (e.g. Table 05).');
+      }
+      const cleanQrId = normalizeQrCodeId(qrCodeId) || buildTableQrCodeId(meta.id);
+      if (!cleanQrId) {
+        throw new Error('Please provide a valid QR code identifier.');
+      }
+      const now = new Date().toISOString();
+      const existing = mappings.find(
+        (m) => normalizeQrCodeId(m.qrCodeId) === cleanQrId || m.tableId === meta.id
+      );
+      if (existing) {
+        existing.qrCodeId = cleanQrId;
+        existing.tableId = meta.id;
+        existing.tableLabel = meta.label;
+        existing.zone = meta.zone;
+        existing.seats = meta.seats;
+        existing.active = true;
+        existing.updatedAt = now;
+        await this.persist();
+        return existing;
+      }
+      const created = {
+        qrCodeId: cleanQrId,
+        tableId: meta.id,
+        tableLabel: meta.label,
+        zone: meta.zone,
+        seats: meta.seats,
+        active: true,
+        updatedAt: now,
+      };
+      mappings.push(created);
+      await this.persist();
+      return created;
+    });
+  }
+
+  _markOrderNotificationsReadInMemory(orderId, { eventType = '', now = new Date().toISOString() } = {}) {
+    if (!Array.isArray(this.data.orderNotifications) || !orderId) return 0;
+    let count = 0;
+    for (const notif of this.data.orderNotifications) {
+      if (notif.orderId !== orderId) continue;
+      if (eventType && notif.eventType !== eventType) continue;
+      if (!notif.read) {
+        notif.read = true;
+        notif.acknowledgedAt = now;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  _recordOrderNotificationInMemory({ order, eventType = 'new_order', now = new Date().toISOString() }) {
+    if (!order?.id) return null;
+    if (!Array.isArray(this.data.orderNotifications)) {
+      this.data.orderNotifications = [];
+    }
+    const cleanEventType = eventType === 'payment_completed' ? 'payment_completed' : 'new_order';
+    const notifId = `ord-notif-${order.id}-${cleanEventType}`;
+    const existing = this.data.orderNotifications.find((n) => n.id === notifId);
+    const cleanPhone = String(order.customerPhone || '').trim().slice(0, 30);
+    const cleanPayerPhone = String(order.payerPhone || cleanPhone || '').trim().slice(0, 30);
+    const paymentChannel = String(order.paymentChannel || (order.paymentMethod === 'cash_on_delivery' ? 'cash_on_delivery' : 'online')).trim();
+    const paymentInstrument = String(order.paymentInstrument || (order.paymentMethod === 'cash_on_delivery' ? 'Pay on Delivery / Table' : 'Online (Razorpay)')).trim();
+    const items = Array.isArray(order.items) ? order.items : [];
+    const itemsSummary =
+      items
+        .slice(0, 3)
+        .map((i) => `${i.quantity}× ${i.name}`)
+        .join(', ') + (items.length > 3 ? ` +${items.length - 3} more` : '');
+    const fulfillmentLabel = String(order.orderType || 'delivery').replace(/_/g, ' ');
+    const viaLabel = paymentInstrument ? ` via ${paymentInstrument}` : '';
+    const phoneDisplay = cleanPayerPhone || cleanPhone;
+    const message =
+      cleanEventType === 'payment_completed'
+        ? `Payment ₹${Number(order.total || 0).toLocaleString('en-IN')} received${viaLabel} for ${order.id} · ${order.customerName}${phoneDisplay ? ` (From ${phoneDisplay})` : ''}`
+        : `New ${fulfillmentLabel} order ${order.id} placed by ${order.customerName}${phoneDisplay ? ` (${phoneDisplay})` : ''}`;
+
+    if (existing) {
+      existing.customerName = order.customerName;
+      existing.customerPhone = cleanPhone;
+      existing.payerPhone = cleanPayerPhone;
+      existing.total = Number(order.total || 0);
+      existing.paymentMethod = order.paymentMethod || existing.paymentMethod || 'cash_on_delivery';
+      existing.paymentChannel = paymentChannel;
+      existing.paymentInstrument = paymentInstrument;
+      existing.paymentStatus = order.paymentStatus || 'pending';
+      existing.kitchenStatus = normalizeKitchenStatus(order.kitchenStatus || order.status);
+      existing.razorpayPaymentId = order.razorpayPaymentId || '';
+      existing.phoneNotification = order.phoneNotification || existing.phoneNotification || null;
+      existing.itemsSummary = itemsSummary;
+      existing.message = message;
+      return existing;
+    }
+
+    const notification = {
+      id: notifId,
+      orderId: order.id,
+      eventType: cleanEventType,
+      customerName: String(order.customerName || 'Guest').slice(0, 80),
+      customerPhone: cleanPhone,
+      payerPhone: cleanPayerPhone,
+      total: Number(order.total || 0),
+      orderType: order.orderType || 'delivery',
+      tableNumber: order.tableNumber || '',
+      paymentMethod: order.paymentMethod || 'cash_on_delivery',
+      paymentChannel,
+      paymentInstrument,
+      paymentStatus: order.paymentStatus || 'pending',
+      kitchenStatus: normalizeKitchenStatus(order.kitchenStatus || order.status),
+      razorpayPaymentId: order.razorpayPaymentId || '',
+      phoneNotification: order.phoneNotification || null,
+      itemsSummary,
+      message,
+      read: false,
+      createdAt: now,
+      acknowledgedAt: '',
+    };
+
+    this.data.orderNotifications.unshift(notification);
+    if (this.data.orderNotifications.length > 100) {
+      this.data.orderNotifications.length = 100;
+    }
+    return notification;
+  }
+
+  getOrderNotifications() {
+    const notifications = Array.isArray(this.data.orderNotifications)
+      ? this.data.orderNotifications
+      : [];
+    const ordersById = new Map((this.data.orders || []).map((o) => [o.id, o]));
+    const enriched = notifications.map((n) => {
+      const liveOrder = ordersById.get(n.orderId);
+      if (!liveOrder) return n;
+      return {
+        ...n,
+        customerPhone: n.customerPhone || liveOrder.customerPhone || '',
+        payerPhone: n.payerPhone || liveOrder.payerPhone || n.customerPhone || liveOrder.customerPhone || '',
+        paymentChannel: n.paymentChannel || liveOrder.paymentChannel || '',
+        paymentInstrument: n.paymentInstrument || liveOrder.paymentInstrument || '',
+        phoneNotification: liveOrder.phoneNotification || n.phoneNotification || null,
+        paymentStatus: liveOrder.paymentStatus || n.paymentStatus,
+        kitchenStatus: normalizeKitchenStatus(liveOrder.kitchenStatus || liveOrder.status || n.kitchenStatus),
+      };
+    });
+    const unreadNotifications = enriched.filter((n) => !n.read);
+    return {
+      unreadCount: unreadNotifications.length,
+      unreadNotifications,
+      notifications: enriched.slice(0, 40),
+    };
+  }
+
+  async acknowledgeOrderNotification(notificationId) {
+    return this.runTransaction(async () => {
+      const list = Array.isArray(this.data.orderNotifications)
+        ? this.data.orderNotifications
+        : [];
+      const item = list.find((n) => n.id === notificationId || n.orderId === notificationId);
+      if (!item) {
+        throw new Error('Order notification not found.');
+      }
+      if (!item.read) {
+        item.read = true;
+        item.acknowledgedAt = new Date().toISOString();
+        await this.persist();
+      }
+      return {
+        notification: item,
+        ...this.getOrderNotifications(),
+      };
+    });
+  }
+
+  async acknowledgeAllOrderNotifications() {
+    return this.runTransaction(async () => {
+      const list = Array.isArray(this.data.orderNotifications)
+        ? this.data.orderNotifications
+        : [];
+      const now = new Date().toISOString();
+      let updated = 0;
+      for (const n of list) {
+        if (!n.read) {
+          n.read = true;
+          n.acknowledgedAt = now;
+          updated += 1;
+        }
+      }
+      if (updated > 0) {
+        await this.persist();
+      }
+      return {
+        acknowledgedCount: updated,
+        ...this.getOrderNotifications(),
+      };
+    });
+  }
+
+  getTableCheckInNotifications() {
+    const notifications = Array.isArray(this.data.tableCheckInNotifications)
+      ? this.data.tableCheckInNotifications
+      : [];
+    const unreadNotifications = notifications.filter((n) => !n.read);
+    return {
+      unreadCount: unreadNotifications.length,
+      unreadNotifications,
+      notifications: notifications.slice(0, 40),
+    };
+  }
+
+  async acknowledgeTableCheckInNotification(notificationId) {
+    return this.runTransaction(async () => {
+      const list = Array.isArray(this.data.tableCheckInNotifications)
+        ? this.data.tableCheckInNotifications
+        : [];
+      const item = list.find((n) => n.id === notificationId || n.scanId === notificationId);
+      if (!item) {
+        throw new Error('Table check-in notification not found.');
+      }
+      if (!item.read) {
+        item.read = true;
+        item.acknowledgedAt = new Date().toISOString();
+        await this.persist();
+      }
+      return {
+        notification: item,
+        ...this.getTableCheckInNotifications(),
+      };
+    });
+  }
+
+  async acknowledgeAllTableCheckInNotifications() {
+    return this.runTransaction(async () => {
+      const list = Array.isArray(this.data.tableCheckInNotifications)
+        ? this.data.tableCheckInNotifications
+        : [];
+      const now = new Date().toISOString();
+      let updated = 0;
+      for (const n of list) {
+        if (!n.read) {
+          n.read = true;
+          n.acknowledgedAt = now;
+          updated += 1;
+        }
+      }
+      if (updated > 0) {
+        await this.persist();
+      }
+      return {
+        acknowledgedCount: updated,
+        ...this.getTableCheckInNotifications(),
+      };
+    });
+  }
+
+  async mapQrScanToTable({
+    scanId = '',
+    qrCodeId = '',
+    qrPayload = '',
+    tableLabel = '',
+    user = null,
+    guestName = '',
+    partySize = null,
+    source = 'qr_scanner',
+  } = {}) {
+    return this.runTransaction(async () => {
+      if (!Array.isArray(this.data.qrScanEvents)) {
+        this.data.qrScanEvents = [];
+      }
+      if (!Array.isArray(this.data.tableCheckInNotifications)) {
+        this.data.tableCheckInNotifications = [];
+      }
+      if (!Array.isArray(this.data.tableSessions)) {
+        this.data.tableSessions = [];
+      }
+      const mappings = this.getQrTableMappings();
+      const now = new Date().toISOString();
+
+      const rawScanId = String(scanId || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      const cleanScanId =
+        rawScanId || `SCAN-${Date.now()}-${randomBytes(4).toString('hex').toUpperCase()}`;
+
+      // Idempotent deduplication for repeated delivery of the exact same unique scanId
+      const existingScan = this.data.qrScanEvents.find((ev) => ev.scanId === cleanScanId);
+      if (existingScan) {
+        const existingMapping =
+          mappings.find((m) => m.tableId === existingScan.tableId) || {
+            qrCodeId: existingScan.qrCodeId,
+            tableId: existingScan.tableId,
+            tableLabel: existingScan.tableLabel,
+            zone: existingScan.zone,
+            active: true,
+          };
+        const existingSession =
+          this.data.tableSessions.find((s) => s.id === existingScan.tableId) || null;
+        return {
+          scanEvent: existingScan,
+          mapping: existingMapping,
+          tableId: existingScan.tableId,
+          isNewTableCheckIn: false,
+          deduplicated: true,
+          notification: null,
+          session: existingSession,
+          floorPlan: this.getFloorPlanState(),
+          notificationsSummary: this.getTableCheckInNotifications(),
+        };
+      }
+
+      // Resolve QR Code ID / scanned QR payload / table label to canonical Table ID
+      let resolved = null;
+      const requestedQrId = normalizeQrCodeId(qrCodeId);
+      if (requestedQrId) {
+        resolved = resolveQrCodeToTable(requestedQrId, mappings);
+      }
+      if (!resolved && qrPayload) {
+        const parsed = parseScannedQrPayload(qrPayload, mappings);
+        if (parsed.valid) {
+          resolved = {
+            qrCodeId: parsed.qrCodeId || requestedQrId || buildTableQrCodeId(parsed.tableId),
+            tableId: parsed.tableId,
+            tableLabel: parsed.tableLabel,
+            zone: parsed.zone,
+          };
+        }
+      }
+      if (!resolved && tableLabel) {
+        const meta = findFloorPlanTableMeta(tableLabel);
+        if (meta) {
+          const mappedByTable = mappings.find((m) => m.tableId === meta.id && m.active !== false);
+          resolved = {
+            qrCodeId: requestedQrId || mappedByTable?.qrCodeId || buildTableQrCodeId(meta.id),
+            tableId: meta.id,
+            tableLabel: meta.label,
+            zone: meta.zone,
+            seats: meta.seats,
+          };
+        }
+      }
+
+      if (!resolved || !resolved.tableId) {
+        const err = new Error('Unable to map QR scan event to a valid Pier 25 table.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const meta = findFloorPlanTableMeta(resolved.tableLabel || resolved.tableId);
+      if (!meta) {
+        const err = new Error('Please provide a valid table name (e.g. Table 05).');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      // Ensure mapping exists in persisted qrTableMappings database collection
+      let mapping = mappings.find(
+        (m) => m.tableId === meta.id || normalizeQrCodeId(m.qrCodeId) === resolved.qrCodeId
+      );
+      if (!mapping) {
+        mapping = {
+          qrCodeId: resolved.qrCodeId || buildTableQrCodeId(meta.id),
+          tableId: meta.id,
+          tableLabel: meta.label,
+          zone: meta.zone,
+          seats: meta.seats,
+          active: true,
+          updatedAt: now,
+        };
+        mappings.push(mapping);
+      }
+
+      const wasOccupied = this.data.tableSessions.some(
+        (s) => s.id === meta.id || s.tableLabel.toLowerCase() === meta.label.toLowerCase()
+      );
+      const cleanSource = ['qr_scanner', 'qr_link', 'owner_manual', 'dine_in_order'].includes(source)
+        ? source
+        : 'qr_scanner';
+
+      const session = this._upsertTableSessionInMemory({
+        tableLabel: meta.label,
+        user,
+        guestName,
+        partySize,
+        source: cleanSource,
+        qrCodeId: mapping.qrCodeId,
+        lastScanId: cleanScanId,
+        now,
+      });
+
+      const isCustomerQrCheckIn = cleanSource === 'qr_scanner' || cleanSource === 'qr_link';
+      const isNewTableCheckIn = !wasOccupied && isCustomerQrCheckIn;
+
+      const scanEvent = {
+        scanId: cleanScanId,
+        qrCodeId: mapping.qrCodeId,
+        tableId: meta.id,
+        tableLabel: meta.label,
+        zone: meta.zone,
+        sessionId: session.id,
+        guestName: session.guestName,
+        partySize: session.partySize,
+        source: cleanSource,
+        userId: session.userId,
+        isNewTableCheckIn,
+        scannedAt: now,
+      };
+      this.data.qrScanEvents.unshift(scanEvent);
+      if (this.data.qrScanEvents.length > 250) {
+        this.data.qrScanEvents.length = 250;
+      }
+
+      let notification = null;
+      if (isNewTableCheckIn) {
+        notification = {
+          id: `tbl-notif-${cleanScanId}`,
+          scanId: cleanScanId,
+          qrCodeId: mapping.qrCodeId,
+          tableId: meta.id,
+          tableLabel: meta.label,
+          zone: meta.zone,
+          guestName: session.guestName,
+          partySize: session.partySize,
+          source: cleanSource,
+          message: `${session.guestName} checked into ${meta.label} (${meta.zone}) via ${mapping.qrCodeId}`,
+          read: false,
+          acknowledgedAt: null,
+          createdAt: now,
+        };
+        this.data.tableCheckInNotifications.unshift(notification);
+        if (this.data.tableCheckInNotifications.length > 100) {
+          this.data.tableCheckInNotifications.length = 100;
+        }
+      }
+
+      await this.persist();
+      return {
+        scanEvent,
+        mapping,
+        tableId: meta.id,
+        isNewTableCheckIn,
+        deduplicated: false,
+        notification,
+        session,
+        floorPlan: this.getFloorPlanState(),
+        notificationsSummary: this.getTableCheckInNotifications(),
+      };
+    });
+  }
+
+  async checkInTable({
+    scanId = '',
+    qrCodeId = '',
+    qrPayload = '',
+    tableLabel = '',
+    user = null,
+    guestName = '',
+    partySize = null,
+    source = 'qr_scanner',
+  } = {}) {
+    return this.mapQrScanToTable({
+      scanId,
+      qrCodeId,
+      qrPayload,
       tableLabel,
       user,
       guestName,
       partySize,
       source,
-      now,
     });
-    await this.persist();
-    return {
-      session,
-      floorPlan: this.getFloorPlanState(),
-    };
   }
 
   async releaseTable(tableIdOrLabel) {
-    if (!Array.isArray(this.data.tableSessions)) {
-      this.data.tableSessions = [];
-    }
-    const targetId = tableLabelToId(tableIdOrLabel) || String(tableIdOrLabel || '').trim().toLowerCase();
-    const idx = this.data.tableSessions.findIndex(
-      (s) => s.id === targetId || tableLabelToId(s.tableLabel) === targetId
-    );
-    let wasOccupied = false;
-    if (idx !== -1) {
-      this.data.tableSessions.splice(idx, 1);
-      wasOccupied = true;
-      await this.persist();
-    }
-    return {
-      releasedId: targetId,
-      wasOccupied,
-      floorPlan: this.getFloorPlanState(),
-    };
+    return this.runTransaction(async () => {
+      if (!Array.isArray(this.data.tableSessions)) {
+        this.data.tableSessions = [];
+      }
+      const targetId = tableLabelToId(tableIdOrLabel) || String(tableIdOrLabel || '').trim().toLowerCase();
+      const idx = this.data.tableSessions.findIndex(
+        (s) => s.id === targetId || tableLabelToId(s.tableLabel) === targetId
+      );
+      let wasOccupied = false;
+      if (idx !== -1) {
+        this.data.tableSessions.splice(idx, 1);
+        wasOccupied = true;
+        await this.persist();
+      }
+      return {
+        releasedId: targetId,
+        wasOccupied,
+        floorPlan: this.getFloorPlanState(),
+      };
+    });
   }
 
   getFloorPlanState() {
     const sessions = Array.isArray(this.data.tableSessions) ? this.data.tableSessions : [];
+    const mappings = this.getQrTableMappings();
+    const mappingByTableId = new Map(mappings.map((m) => [m.tableId, m]));
     const activeDineInOrders = (this.data.orders || []).filter(
       (o) => o.orderType === 'dine_in' && !['completed', 'cancelled'].includes(o.status) && o.tableNumber
     );
@@ -2244,6 +4316,7 @@ export class RestaurantStore {
     const allTableDefs = [...FLOOR_PLAN_TABLES, ...customTables];
     const tables = allTableDefs.map((def) => {
       const session = sessionById.get(def.id) || null;
+      const mapping = mappingByTableId.get(def.id) || null;
       const linkedOrders = activeDineInOrders.filter((o) => tableLabelToId(o.tableNumber) === def.id);
       const linkedReservation =
         activeReservations.find((r) => tableLabelToId(r.tableLabel) === def.id) || null;
@@ -2270,6 +4343,7 @@ export class RestaurantStore {
 
       return {
         ...def,
+        qrCodeId: session?.qrCodeId || mapping?.qrCodeId || buildTableQrCodeId(def.id),
         status,
         checkedInViaQr,
         source,
@@ -2307,6 +4381,9 @@ export class RestaurantStore {
 
     return {
       tables,
+      qrTableMappings: mappings,
+      recentQrScans: (this.data.qrScanEvents || []).slice(0, 15),
+      tableNotificationsSummary: this.getTableCheckInNotifications(),
       summary: {
         totalTables: tables.length,
         occupiedCount,
@@ -2320,32 +4397,43 @@ export class RestaurantStore {
     };
   }
 
-  async updateOrderStatus(orderId, nextStatus, actor) {
-    const order = this.data.orders.find((o) => o.id === orderId);
-    if (!order) throw new Error('Order not found.');
-    if (!ORDER_STATUSES.includes(nextStatus)) {
-      throw new Error('Invalid order status.');
-    }
-
-    const isOwner = actor?.role === 'owner';
-    if (!isOwner) {
-      if (!actor || order.userId !== actor.uid) {
-        const err = new Error('Forbidden');
-        err.statusCode = 403;
-        throw err;
+  async updateOrderStatus(orderId, nextStatus, actor, orderAccessToken = '') {
+    return this.runTransaction(async () => {
+      const order = this.data.orders.find((o) => o.id === orderId);
+      if (!order) throw new Error('Order not found.');
+      if (!KITCHEN_STATUSES.includes(nextStatus)) {
+        throw new Error('Invalid kitchen status.');
       }
-      if (nextStatus !== 'cancelled' || ['completed', 'cancelled', 'out_for_delivery'].includes(order.status)) {
-        throw new Error('This order can no longer be cancelled online.');
-      }
-    }
 
-    order.status = nextStatus;
-    if (nextStatus === 'cancelled' && order.paymentStatus === 'verified') {
-      order.paymentStatus = 'refunded';
-    }
-    order.updatedAt = new Date().toISOString();
-    await this.persist();
-    return order;
+      const isOwner = actor?.role === 'owner';
+      if (!isOwner) {
+        this.assertOrderAccess(order, actor, orderAccessToken);
+        const currentKitchen = normalizeKitchenStatus(order.kitchenStatus || order.status);
+        if (nextStatus !== 'cancelled' || ['preparing', 'ready', 'completed', 'cancelled'].includes(currentKitchen)) {
+          throw new Error('This order can no longer be cancelled online.');
+        }
+      } else if (['accepted', 'preparing', 'ready', 'completed'].includes(nextStatus)) {
+        if (order.paymentMethod === 'razorpay' && order.paymentStatus !== 'paid') {
+          throw new Error('Cannot accept or prepare an unpaid Razorpay order until payment is captured.');
+        }
+        if (order.needsStaffReview) {
+          throw new Error('Resolve staff review for unavailable items before progressing this order.');
+        }
+      }
+
+      const now = new Date().toISOString();
+      order.kitchenStatus = nextStatus;
+      order.status = nextStatus;
+      if (nextStatus === 'cancelled' && order.paymentMethod === 'razorpay' && order.paymentStatus === 'paid') {
+        order.paymentStatus = 'refund_pending';
+      }
+      if (isOwner && nextStatus !== 'awaiting_acceptance') {
+        this._markOrderNotificationsReadInMemory(order.id, { now });
+      }
+      order.updatedAt = now;
+      await this.persist();
+      return order;
+    });
   }
 
   async createReservation({ user, name, date, time, partySize, notes = '' }) {
@@ -2471,6 +4559,81 @@ export class RestaurantStore {
     return { deleted: id };
   }
 
+  getWhatGuestsAreSaying({ dateFrom = '', dateTo = '' } = {}) {
+    return computeWhatGuestsAreSayingSummary({
+      reviews: this.data.reviews || [],
+      aiAnalysesById: this.data.reviewTopicAnalyses || {},
+      correctionsById: this.data.reviewTopicCorrections || {},
+      dateFrom,
+      dateTo,
+      lastAnalysedAt: this.data.reviewTopicMeta?.lastAnalysedAt || null,
+      lastRunErrorsById: this.data.reviewTopicMeta?.lastRunErrorsById || {},
+    });
+  }
+
+  async saveReviewTopicAnalysis({ classificationsById = {}, errorsById = {}, analysedAt = new Date().toISOString() } = {}) {
+    if (!this.data.reviewTopicAnalyses || typeof this.data.reviewTopicAnalyses !== 'object') {
+      this.data.reviewTopicAnalyses = {};
+    }
+    const nextErrors = { ...(this.data.reviewTopicMeta?.lastRunErrorsById || {}) };
+    for (const [id, result] of Object.entries(classificationsById || {})) {
+      this.data.reviewTopicAnalyses[id] = {
+        ...result,
+        analysedAt,
+      };
+      delete nextErrors[id];
+    }
+    for (const [id, message] of Object.entries(errorsById || {})) {
+      nextErrors[id] = String(message || 'Unable to classify review in last run.');
+    }
+    this.data.reviewTopicMeta = {
+      lastAnalysedAt: analysedAt,
+      lastRunErrorsById: nextErrors,
+    };
+    await this.persist();
+    return this.data.reviewTopicMeta;
+  }
+
+  async saveReviewTopicCorrection(reviewId, payload = {}, actor = null) {
+    const cleanId = String(reviewId || '').trim();
+    const target = (this.data.reviews || []).find((r) => r.id === cleanId);
+    if (!target) {
+      const err = new Error('Review not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    const validated = validateOwnerTopicCorrection(payload);
+    if (!this.data.reviewTopicCorrections || typeof this.data.reviewTopicCorrections !== 'object') {
+      this.data.reviewTopicCorrections = {};
+    }
+    const record = {
+      reviewId: cleanId,
+      topics: validated.topics,
+      sentiment: validated.sentiment,
+      note: validated.note,
+      correctedBy: actor?.email || actor?.uid || 'owner',
+      updatedAt: new Date().toISOString(),
+    };
+    this.data.reviewTopicCorrections[cleanId] = record;
+    await this.persist();
+    return record;
+  }
+
+  async clearReviewTopicCorrection(reviewId) {
+    const cleanId = String(reviewId || '').trim();
+    const target = (this.data.reviews || []).find((r) => r.id === cleanId);
+    if (!target) {
+      const err = new Error('Review not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (this.data.reviewTopicCorrections && Object.prototype.hasOwnProperty.call(this.data.reviewTopicCorrections, cleanId)) {
+      delete this.data.reviewTopicCorrections[cleanId];
+      await this.persist();
+    }
+    return { cleared: cleanId };
+  }
+
   async upsertMenuItem(payload, existingId = null) {
     const existingItem = existingId ? this.data.menuItems.find((m) => m.id === existingId) : null;
     if (existingId && !existingItem) {
@@ -2569,6 +4732,9 @@ export class RestaurantStore {
       stockStatus = 'out_of_stock';
     } else if (payload?.available === true && stockStatus === 'out_of_stock' && payload?.stockStatus === undefined) {
       stockStatus = 'in_stock';
+    }
+    if (price === null || price <= 0) {
+      available = false;
     }
 
     const isBestseller = payload?.isBestseller !== undefined
@@ -2870,6 +5036,7 @@ export class RestaurantStore {
     if (typeof payload.phone === 'string') s.phone = payload.phone.trim().slice(0, 40);
     if (typeof payload.address === 'string') s.address = payload.address.trim().slice(0, 200);
     if (typeof payload.openingHours === 'string') s.openingHours = payload.openingHours.trim().slice(0, 120);
+    if (typeof payload.publicSiteUrl === 'string') s.publicSiteUrl = sanitizeMenuOrigin(payload.publicSiteUrl);
     if (Number.isFinite(Number(payload.taxRate))) s.taxRate = Math.max(0, Math.min(0.3, Number(payload.taxRate)));
     if (Number.isFinite(Number(payload.deliveryFee))) s.deliveryFee = Math.max(0, Math.min(500, Number(payload.deliveryFee)));
     if (Number.isFinite(Number(payload.freeDeliveryThreshold))) s.freeDeliveryThreshold = Math.max(0, Number(payload.freeDeliveryThreshold));
@@ -2895,7 +5062,12 @@ export class RestaurantStore {
     return this.data.users
       .filter((u) => u.role === 'customer')
       .map((u) => {
-        const userOrders = this.data.orders.filter((o) => o.userId === u.uid && o.status !== 'cancelled');
+        const userOrders = this.data.orders.filter(
+          (o) =>
+            o.userId === u.uid &&
+            normalizeKitchenStatus(o.kitchenStatus || o.status) !== 'cancelled' &&
+            (o.paymentMethod !== 'razorpay' || normalizePaymentStatus(o.paymentStatus) === 'paid')
+        );
         const ordersSpent = roundMoney(userOrders.reduce((s, o) => s + Number(o.total || 0), 0));
         const totalSpent = roundMoney(ordersSpent + Number(u.historicalSpent || 0));
         const base = this.sanitizeUser(u);
@@ -2914,30 +5086,35 @@ export class RestaurantStore {
 
   getEliteGuestsLeaderboard({ limit = 6 } = {}) {
     const crmCustomers = this.getCustomersCRM();
+    const optedInGuests = crmCustomers.filter((c) => c.leaderboardOptIn === true);
     const maxCount = Math.max(1, Math.min(20, Math.round(Number(limit) || 6)));
     const totalPointsAwarded = crmCustomers.reduce((sum, c) => sum + Number(c.totalLoyaltyEarned || 0), 0);
 
-    const guests = crmCustomers.slice(0, maxCount).map((c, idx) => {
-      const parts = String(c.displayName || 'Guest').trim().split(/\s+/);
+    const guests = optedInGuests.slice(0, maxCount).map((c, idx) => {
+      const publicName = formatPublicLeaderboardName({
+        displayName: c.displayName,
+        leaderboardAlias: c.leaderboardAlias,
+      });
+      const parts = publicName.replace(/\./g, '').trim().split(/\s+/).filter(Boolean);
       const initials = parts.length >= 2
         ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
-        : String(c.displayName || 'G').slice(0, 2).toUpperCase();
+        : String(publicName || 'G').slice(0, 2).toUpperCase();
 
       return {
         rank: idx + 1,
         uid: c.uid,
-        displayName: c.displayName,
+        displayName: publicName,
+        publicLabel: publicName,
         initials,
         tier: c.tier || getLoyaltyTier(c.totalLoyaltyEarned),
         totalLoyaltyEarned: Number(c.totalLoyaltyEarned || 0),
         loyaltyPoints: Number(c.loyaltyPoints || 0),
-        totalOrders: Number(c.totalOrders || 0),
-        favoriteHighlight: c.dietaryPreferences || '',
       };
     });
 
     return {
       guests,
+      optedInCount: optedInGuests.length,
       totalMembers: crmCustomers.length,
       totalPointsAwarded,
       updatedAt: new Date().toISOString(),
@@ -2946,5 +5123,265 @@ export class RestaurantStore {
 
   getLoyaltyAnalytics(options = {}) {
     return computeLoyaltyAnalytics(this.data, options);
+  }
+
+  getMealPlannerConfig() {
+    return normalizeMealPlannerSettings(this.data.mealPlannerSettings || DEFAULT_MEAL_PLANNER_SETTINGS);
+  }
+
+  getPublicOccasions(nowMs = Date.now()) {
+    const menu = this.getMenuWithRatings(nowMs);
+    return resolveOccasionsWithMenu(this.data.occasions || [], menu, nowMs);
+  }
+
+  getPublicDishStories(nowMs = Date.now()) {
+    const menu = this.getMenuWithRatings(nowMs);
+    return resolveDishStories(this.data.dishStories || [], menu, { includeDrafts: false, nowMs });
+  }
+
+  getOwnerDishStories(nowMs = Date.now()) {
+    const menu = this.getMenuWithRatings(nowMs);
+    return resolveDishStories(this.data.dishStories || [], menu, { includeDrafts: true, nowMs });
+  }
+
+  getPublicExperiences(nowMs = Date.now()) {
+    return {
+      mealPlannerSettings: this.getMealPlannerConfig(),
+      occasions: this.getPublicOccasions(nowMs),
+      dishStories: this.getPublicDishStories(nowMs),
+    };
+  }
+
+  computeMealPlan(params = {}, nowMs = Date.now()) {
+    const menu = this.getMenuWithRatings(nowMs);
+    const settings = this.getMealPlannerConfig();
+    return planTableMeal({
+      menuItems: menu,
+      groupSize: params.groupSize ?? settings.defaultGroupSize,
+      budget: params.budget ?? settings.defaultBudget,
+      budgetMode: params.budgetMode === 'per_person' ? 'per_person' : 'total',
+      dietary: params.dietary || 'All',
+      occasionSlug: params.occasionSlug || 'coffee-catchup',
+      occasions: this.data.occasions || DEFAULT_OCCASIONS,
+      settings,
+      nowMs,
+    });
+  }
+
+  async updateMealPlannerSettings(payload = {}) {
+    this.data.mealPlannerSettings = normalizeMealPlannerSettings(
+      payload,
+      this.data.mealPlannerSettings || DEFAULT_MEAL_PLANNER_SETTINGS
+    );
+    await this.persist();
+    return this.data.mealPlannerSettings;
+  }
+
+  async upsertOccasion(payload = {}, existingId = null) {
+    if (!Array.isArray(this.data.occasions)) this.data.occasions = [];
+    const existing = existingId ? this.data.occasions.find((o) => o.id === existingId) : null;
+    if (existingId && !existing) {
+      throw new Error('Occasion not found.');
+    }
+
+    const title = payload.title !== undefined ? String(payload.title || '').trim().slice(0, 60) : (existing?.title || '');
+    if (title.length < 2) {
+      throw new Error('Occasion title must be at least 2 characters.');
+    }
+    const rawSlug = payload.slug !== undefined ? String(payload.slug || '').trim() : (existing?.slug || title);
+    const slug = rawSlug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'occasion';
+
+    const menuIds = new Set((this.data.menuItems || []).map((m) => m.id));
+    const parsedDishIds = payload.dishIds !== undefined
+      ? (Array.isArray(payload.dishIds)
+          ? payload.dishIds
+          : String(payload.dishIds || '').split(','))
+          .map((id) => String(id).trim())
+          .filter((id) => id && menuIds.has(id))
+          .slice(0, 8)
+      : (existing?.dishIds || []);
+
+    const record = {
+      id: existing?.id || `occ-${slug}-${randomBytes(2).toString('hex')}`,
+      slug,
+      title,
+      tagline: String(payload.tagline !== undefined ? payload.tagline : (existing?.tagline || '')).trim().slice(0, 140),
+      summary: String(payload.summary !== undefined ? payload.summary : (existing?.summary || '')).trim().slice(0, 260),
+      detailDescription: String(
+        payload.detailDescription !== undefined ? payload.detailDescription : (existing?.detailDescription || existing?.summary || '')
+      ).trim().slice(0, 600),
+      imageUrl: String(payload.imageUrl !== undefined ? payload.imageUrl : (existing?.imageUrl || '/src/assets/images/hot_espresso_latte_1794843900170.jpg')).trim().slice(0, 300),
+      recommendedGroupSize: Math.max(1, Math.min(20, Math.round(Number(payload.recommendedGroupSize ?? existing?.recommendedGroupSize ?? 2) || 2))),
+      suggestedBudget: Math.max(100, Math.min(50000, Math.round(Number(payload.suggestedBudget ?? existing?.suggestedBudget ?? 850) || 850))),
+      seatingZone: String(payload.seatingZone !== undefined ? payload.seatingZone : (existing?.seatingZone || 'Main Dining')).trim().slice(0, 120),
+      bestTime: String(payload.bestTime !== undefined ? payload.bestTime : (existing?.bestTime || 'All Day')).trim().slice(0, 100),
+      dishIds: parsedDishIds,
+      sortOrder: Math.max(1, Math.min(99, Math.round(Number(payload.sortOrder ?? existing?.sortOrder ?? (this.data.occasions.length + 1)) || 1))),
+    };
+
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.data.occasions.push(record);
+    }
+    await this.persist();
+    return this.getPublicOccasions().find((o) => o.id === record.id) || record;
+  }
+
+  async deleteOccasion(id) {
+    if (!Array.isArray(this.data.occasions)) return { deleted: id };
+    const idx = this.data.occasions.findIndex((o) => o.id === id);
+    if (idx === -1) throw new Error('Occasion not found.');
+    this.data.occasions.splice(idx, 1);
+    await this.persist();
+    return { deleted: id };
+  }
+
+  async upsertDishStory(payload = {}, existingId = null) {
+    if (!Array.isArray(this.data.dishStories)) this.data.dishStories = [];
+    const existing = existingId ? this.data.dishStories.find((s) => s.id === existingId) : null;
+    if (existingId && !existing) {
+      throw new Error('Dish story not found.');
+    }
+
+    const dishId = payload.dishId !== undefined ? String(payload.dishId || '').trim() : (existing?.dishId || '');
+    const linkedDish = (this.data.menuItems || []).find((m) => m.id === dishId);
+    if (!linkedDish) {
+      throw new Error('Please link this story to a valid dish from Food Items.');
+    }
+
+    const headline = payload.headline !== undefined ? String(payload.headline || '').trim().slice(0, 120) : (existing?.headline || '');
+    const storyText = payload.story !== undefined ? String(payload.story || '').trim().slice(0, 900) : (existing?.story || '');
+    if (headline.length < 4) throw new Error('Story headline must be at least 4 characters.');
+    if (storyText.length < 15) throw new Error('Story narrative must be at least 15 characters.');
+
+    const published = payload.published !== undefined
+      ? Boolean(payload.published)
+      : payload.status !== undefined
+        ? String(payload.status).toLowerCase() === 'published'
+        : Boolean(existing?.published);
+
+    const record = {
+      id: existing?.id || `story-${dishId}-${randomBytes(2).toString('hex')}`,
+      dishId,
+      headline,
+      subtitle: String(payload.subtitle !== undefined ? payload.subtitle : (existing?.subtitle || 'Pier 25 Kitchen Chronicle')).trim().slice(0, 120),
+      story: storyText,
+      provenance: String(payload.provenance !== undefined ? payload.provenance : (existing?.provenance || '')).trim().slice(0, 140),
+      imageUrl: String(payload.imageUrl !== undefined ? payload.imageUrl : (existing?.imageUrl || linkedDish.imageUrl || '/src/assets/images/paneer_sizzler_bowl_1794923512693.jpg')).trim().slice(0, 300),
+      published,
+      status: published ? 'published' : 'draft',
+      sortOrder: Math.max(1, Math.min(99, Math.round(Number(payload.sortOrder ?? existing?.sortOrder ?? (this.data.dishStories.length + 1)) || 1))),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.data.dishStories.push(record);
+    }
+    await this.persist();
+    return this.getOwnerDishStories().find((s) => s.id === record.id) || record;
+  }
+
+  async deleteDishStory(id) {
+    if (!Array.isArray(this.data.dishStories)) return { deleted: id };
+    const idx = this.data.dishStories.findIndex((s) => s.id === id);
+    if (idx === -1) throw new Error('Dish story not found.');
+    this.data.dishStories.splice(idx, 1);
+    await this.persist();
+    return { deleted: id };
+  }
+
+  async updateCustomerAccount(uid, { loyaltyDelta = 0, disabled } = {}, actor = null) {
+    if (actor?.role !== 'owner') {
+      const err = new Error('Owner privileges required.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const target = this.findUserById(uid);
+    if (!target || target.role === 'owner') {
+      const err = new Error('Customer account not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    const delta = Math.round(Number(loyaltyDelta) || 0);
+    if (delta !== 0) {
+      const currentPts = Number(target.loyaltyPoints || 0);
+      const nextPts = Math.max(0, Math.min(1000000, currentPts + delta));
+      target.loyaltyPoints = nextPts;
+      if (delta > 0) {
+        target.totalLoyaltyEarned = Math.min(1000000, Number(target.totalLoyaltyEarned ?? currentPts) + delta);
+      }
+    }
+    if (typeof disabled === 'boolean') {
+      target.disabled = disabled;
+    }
+    target.updatedAt = new Date().toISOString();
+    await this.persist();
+    return this.getCustomersCRM().find((c) => c.uid === target.uid) || this.sanitizeUser(target);
+  }
+
+  async createEnquiry({
+    user = null,
+    name = '',
+    email = '',
+    phone = '',
+    topic = 'Event & Table Enquiry',
+    partySize = null,
+    preferredDate = '',
+    message = '',
+    aiResponse = null,
+  }) {
+    if (!Array.isArray(this.data.enquiries)) this.data.enquiries = [];
+    const cleanName = String(name || user?.displayName || '').trim().slice(0, 80);
+    const cleanEmail = String(email || user?.email || '').trim().toLowerCase().slice(0, 160);
+    const cleanMessage = String(message || '').trim().slice(0, 800);
+    if (cleanName.length < 2) throw new Error('Please enter your name.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error('Please enter a valid email address.');
+    if (cleanMessage.length < 10) throw new Error('Please enter a brief enquiry message (at least 10 characters).');
+
+    const now = new Date().toISOString();
+    const record = {
+      id: `ENQ-${randomBytes(3).toString('hex').toUpperCase()}`,
+      userId: user?.uid || 'guest',
+      name: cleanName,
+      email: cleanEmail,
+      phone: String(phone || user?.phone || '').trim().slice(0, 30),
+      topic: String(topic || 'Event & Table Enquiry').trim().slice(0, 100),
+      partySize: partySize ? Math.max(1, Math.min(80, Math.round(Number(partySize)))) : null,
+      preferredDate: String(preferredDate || '').trim().slice(0, 30),
+      message: cleanMessage,
+      aiResponse: aiResponse && typeof aiResponse === 'object' ? aiResponse : null,
+      status: 'open',
+      ownerReply: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.enquiries.unshift(record);
+    if (this.data.enquiries.length > 200) this.data.enquiries.length = 200;
+    await this.persist();
+    return record;
+  }
+
+  async resolveEnquiry(id, { status = 'resolved', ownerReply = '' } = {}, actor = null) {
+    if (actor?.role !== 'owner') {
+      const err = new Error('Owner privileges required.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const enq = (this.data.enquiries || []).find((e) => e.id === id);
+    if (!enq) {
+      const err = new Error('Enquiry not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    enq.status = status === 'open' ? 'open' : 'resolved';
+    if (ownerReply !== undefined) {
+      enq.ownerReply = String(ownerReply || '').trim().slice(0, 500);
+    }
+    enq.updatedAt = new Date().toISOString();
+    await this.persist();
+    return enq;
   }
 }

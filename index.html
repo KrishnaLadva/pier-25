@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Gujarati:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" integrity="sha512-Evv84Mr4kqVGRNSgIGL/F/aIDqQb7xQ2vcrdIwxfjThSH8CSR7PBEakCr51Ck+w+/U6swU2Im1vVX0SVk9ABhg==" crossorigin="anonymous" referrerpolicy="no-referrer" />
   <link rel="stylesheet" href="res.css">
 </head>
@@ -33,29 +33,54 @@
         </div>
         <nav class="nav" aria-label="Mobile menu links">
           <ul>
-            <li><a href="#home">Home</a></li>
-            <li><a href="#coffee-croissant-collection">Coffee &amp; Croissants</a></li>
-            <li><a href="#interactive-menu">Food Menu</a></li>
-            <li><a href="#new-food-items">New Items</a></li>
+            <li><a href="#interactive-menu">View Menu</a></li>
+            <li><a href="#book-table" class="book-table-link">Book a Table</a></li>
+            <li><a href="#interactive-menu" id="mobile-order-link">Order</a></li>
+            <li class="mobile-nav-group-label" aria-hidden="true">Experiences</li>
+            <li><a href="#occasions">Choose Your Occasion</a></li>
+            <li><a href="#pier25-3d-slide">3D Courtyard Slide</a></li>
+            <li><a href="#roastery-3d-showcase">3D Roastery Orrery</a></li>
+            <li><a href="#courtyard-3d-pavilion">3D Seating Pavilion</a></li>
+            <li><a href="#plan-my-table">Plan My Table</a></li>
+            <li><a href="#dish-stories">The Story Behind Your Plate</a></li>
+            <li><a href="#coffee-croissant-collection">Roastery &amp; Bakery</a></li>
             <li><a href="#reviews-section">Reviews</a></li>
-            <li><a href="#book-table" class="book-table-link">Book Table</a></li>
+            <li id="mobile-nav-owner-wrap" hidden>
+              <button type="button" class="owner-nav-btn" id="mobile-owner-nav-btn">Owner Studio</button>
+            </li>
           </ul>
         </nav>
       </div>
 
       <a href="#home" class="logo" aria-label="Pier 25 Home">
         <span class="logo-wordmark">Pier 25</span>
-        <span class="logo-sub">DineFlow AI</span>
       </a>
 
       <nav class="nav" aria-label="Primary navigation">
         <ul>
-          <li><a href="#home">Home</a></li>
-          <li><a href="#coffee-croissant-collection">Coffee &amp; Croissants</a></li>
-          <li><a href="#interactive-menu">Food Menu</a></li>
-          <li><a href="#new-food-items">New Arrivals</a></li>
-          <li><a href="#reviews-section">Reviews</a></li>
-          <li><a href="#book-table" class="book-table-link" aria-label="Book Table">Book Table</a></li>
+          <li><a href="#interactive-menu">View Menu</a></li>
+          <li><a href="#book-table" class="book-table-link" aria-label="Book a Table">Book a Table</a></li>
+          <li><a href="#interactive-menu" id="nav-order-link">Order</a></li>
+          <li class="nav-dropdown" id="nav-experiences-dropdown">
+            <button
+              type="button"
+              class="nav-dropdown-trigger"
+              id="nav-experiences-btn"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="nav-experiences-menu"
+            >
+              Experiences <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+            </button>
+            <ul class="nav-dropdown-menu" id="nav-experiences-menu" role="menu" hidden>
+              <li role="none"><a role="menuitem" href="#occasions">Choose Your Occasion</a></li>
+              <li role="none"><a role="menuitem" href="#pier25-3d-slide">3D Courtyard Slide</a></li>
+              <li role="none"><a role="menuitem" href="#roastery-3d-showcase">3D Roastery Orrery</a></li>
+              <li role="none"><a role="menuitem" href="#courtyard-3d-pavilion">3D Seating Pavilion</a></li>
+              <li role="none"><a role="menuitem" href="#plan-my-table">Plan My Table</a></li>
+              <li role="none"><a role="menuitem" href="#dish-stories">Story Behind Your Plate</a></li>
+            </ul>
+          </li>
           <li id="nav-owner-wrap" hidden>
             <button type="button" class="owner-nav-btn" id="open-owner-nav-btn">Owner Studio</button>
           </li>
@@ -105,21 +130,33 @@
   <main class="Home" id="home">
     <section class="main-slide" aria-label="Hero showcase">
       <div class="hero-copy">
-        <p class="eyebrow">Ahmedabad · Artisanal Kitchen &amp; Culinary Intelligence</p>
-        <h1>Enjoy <span>Delicious Food</span> Crafted for Modern Living</h1>
-        <p class="hero-lead">Experience wood-fired paneer sizzlers, crispy South Indian classics, handcrafted brioche burgers, and specialty chai—paired with instant online ordering, table reservations, and our Gemini AI Food Concierge.</p>
+        <p class="eyebrow">25 Heritage Courtyard, Navrangpura, Ahmedabad · Open Daily · 08:00 AM – 11:00 PM</p>
+        <h1>Wood-Fired <span>Sizzlers</span>, Artisanal Coffee &amp; Flaky Croissants</h1>
+        <p class="hero-lead">Single-origin espresso pours, 27-layer cultured-butter croissants, smoky paneer sizzlers, and crisp masala dosa—served warm in our Navrangpura courtyard or delivered across Ahmedabad.</p>
         <div class="hero-actions">
-          <button type="button" class="red-btn" id="hero-book-btn">Reserve Table <i class="fa-solid fa-arrow-right-long"></i></button>
-          <a href="#food-menu" class="white-btn hero-secondary-btn">Explore Menu</a>
+          <a href="#interactive-menu" class="red-btn">View Menu <i class="fa-solid fa-arrow-right-long"></i></a>
+          <button type="button" class="white-btn hero-secondary-btn" id="hero-book-btn">Book a Table</button>
+          <button type="button" class="white-btn hero-secondary-btn" id="hero-order-btn">Order</button>
           <button type="button" class="gold-outline-btn" id="hero-ai-btn"><i class="fa-solid fa-wand-magic-sparkles"></i> Ask AI Concierge</button>
         </div>
       </div>
       <div class="hero-visual">
-        <div id="hero-lottie-sparkle" class="lottie-hero-sparkle" aria-hidden="true"></div>
-        <picture>
-          <source type="image/webp" srcset="/src/assets/optimized/hero-host-sm.webp 420w, /src/assets/optimized/hero-host.webp 720w" sizes="(max-width: 600px) 88vw, 470px">
-          <img src="/src/assets/optimized/hero-host.png" alt="Welcoming 3D Pier 25 barista and chef host serving espresso and fresh croissant on a golden platter" width="720" height="685" class="hero-host-img hero-float" loading="eager" fetchpriority="high" decoding="async">
-        </picture>
+        <figure class="hero-visual-frame">
+          <img
+            src="/src/assets/images/pier25_courtyard_hero_1795414981665.jpg"
+            alt="Pier 25 Navrangpura courtyard café interior with freshly pulled espresso and warm laminated croissants"
+            width="1024"
+            height="768"
+            class="hero-photo-img"
+            loading="eager"
+            fetchpriority="high"
+            decoding="async"
+          >
+          <figcaption class="hero-photo-caption">
+            <strong>Pier 25 Heritage Courtyard</strong>
+            <span>Navrangpura, Ahmedabad · Roastery, Viennoiserie &amp; Kitchen</span>
+          </figcaption>
+        </figure>
       </div>
     </section>
 
@@ -165,54 +202,159 @@
       </div>
     </section>
 
-    <section class="main-slide1 reveal-on-scroll" id="about-us">
-      <div class="food-img">
-        <picture>
-          <source type="image/avif" srcset="/src/assets/optimized/community-dining-sm.avif 520w, /src/assets/optimized/community-dining.avif 960w" sizes="(max-width: 600px) 92vw, 480px">
-          <source type="image/webp" srcset="/src/assets/optimized/community-dining-sm.webp 520w, /src/assets/optimized/community-dining.webp 960w" sizes="(max-width: 600px) 92vw, 480px">
-          <img src="/src/assets/optimized/community-dining.jpg" alt="Children, teens, parents, and seniors enjoying family dining together at Pier 25" width="960" height="717" loading="lazy" decoding="async">
-        </picture>
+    <section
+      id="pier25-3d-slide"
+      class="scene-3d-slide"
+      data-active-slide="espresso-croissant"
+      data-active-index="0"
+      data-exploded="false"
+      data-dock-open="true"
+      aria-labelledby="scene-3d-title"
+    >
+      <div
+        id="scene-3d-canvas-mount"
+        class="scene-3d-canvas-mount"
+        data-testid="pier25-3d-canvas"
+      ></div>
+
+      <div class="scene-3d-hud-top">
+        <div class="scene-3d-hud-inner">
+          <p class="scene-3d-eyebrow" id="scene-3d-eyebrow">Morning Roastery &amp; Viennoiserie · Slide 1 of 3</p>
+          <h2 id="scene-3d-title">Single-Origin Cappuccino &amp; 27-Layer Croissant</h2>
+          <p class="scene-3d-subtitle" id="scene-3d-subtitle">Hand-pulled Malabar arabica crema paired with cultured-butter laminated pastry.</p>
+          <p class="scene-3d-part-caption" id="scene-3d-part-caption" aria-live="polite">Ceramic Cup · Brass Demitasse Spoon · Laminated Croissant · Porcelain Saucer</p>
+        </div>
+        <span class="scene-3d-hint">Drag to orbit · Scroll to zoom · Click any layer · H hides controls</span>
       </div>
-      <div class="question">
+
+      <div class="scene-3d-dock-wrap" id="scene-3d-dock-wrap">
+        <button
+          type="button"
+          id="scene-3d-dock-toggle"
+          class="scene-3d-dock-toggle"
+          aria-expanded="true"
+          aria-controls="scene-3d-dock"
+        >
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          <span>Hide Controls</span>
+        </button>
+
+        <div class="scene-3d-dock" id="scene-3d-dock" role="toolbar" aria-label="3D culinary scene controls">
+          <div class="scene-3d-dock-group scene-3d-slides-nav">
+            <button type="button" id="scene-3d-prev" class="scene-3d-icon-btn" aria-label="Previous 3D culinary slide">
+              <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="scene-3d-slide-btn is-active" data-scene-slide="0" aria-pressed="true">01 Espresso</button>
+            <button type="button" class="scene-3d-slide-btn" data-scene-slide="1" aria-pressed="false">02 Sizzler</button>
+            <button type="button" class="scene-3d-slide-btn" data-scene-slide="2" aria-pressed="false">03 Carafe</button>
+            <button type="button" class="scene-3d-slide-btn" data-scene-slide="3" aria-pressed="false">04 Burger</button>
+            <button type="button" id="scene-3d-next" class="scene-3d-icon-btn" aria-label="Next 3D culinary slide">
+              <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          <div class="scene-3d-dock-divider" aria-hidden="true"></div>
+
+          <div class="scene-3d-dock-group scene-3d-camera-group" role="group" aria-label="Camera angle presets">
+            <button type="button" class="scene-3d-cam-btn is-active" data-cam-preset="hero" aria-pressed="true">Hero</button>
+            <button type="button" class="scene-3d-cam-btn" data-cam-preset="detail" aria-pressed="false">Close-Up</button>
+            <button type="button" class="scene-3d-cam-btn" data-cam-preset="top" aria-pressed="false">Overhead</button>
+          </div>
+
+          <div class="scene-3d-dock-divider" aria-hidden="true"></div>
+
+          <div class="scene-3d-dock-group scene-3d-explode-group">
+            <label for="scene-3d-explode" class="scene-3d-range-label">Layers</label>
+            <input type="range" id="scene-3d-explode" min="0" max="100" value="0" aria-label="Explode 3D culinary layers">
+          </div>
+
+          <div class="scene-3d-dock-group scene-3d-actions-group">
+            <button type="button" id="scene-3d-autorotate" class="scene-3d-cam-btn is-active" aria-pressed="true">Auto-Spin</button>
+            <button type="button" id="scene-3d-order-btn" class="scene-3d-order-btn">Order · ₹199</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="occasions" class="occasions-section" aria-labelledby="occasions-heading">
+      <div class="section-intro-head">
         <div>
-          <h2>Why Guests Choose <span>Pier 25</span></h2>
+          <p class="eyebrow">Curated Pier 25 Seating &amp; Pairings</p>
+          <h2 id="occasions-heading">Choose Your <span>Occasion</span></h2>
         </div>
-        <div class="q-ans">
-          <div>
-            <picture>
-              <source type="image/webp" srcset="/src/assets/optimized/pillar-ingredients-sm.webp 140w, /src/assets/optimized/pillar-ingredients.webp 220w" sizes="60px">
-              <img src="/src/assets/optimized/pillar-ingredients.png" alt="Fresh 3D produce, whole spices, and coffee beans" width="220" height="218" loading="lazy" decoding="async">
-            </picture>
-          </div>
-          <div>
-            <h4>Curated Farm-Fresh Ingredients</h4>
-            <p>Every wrap, dosa, burger, and sizzler is cooked to order with whole spices and zero shortcuts.</p>
-          </div>
+        <p class="section-intro-copy">From quiet morning espresso catch-ups to courtyard family dinners and milestone birthday tables—select a moment to explore verified photography, live-priced dishes, seating notes, and tailored planning.</p>
+      </div>
+      <div id="occasions-grid" class="occasions-grid" aria-live="polite"></div>
+      <div id="occasion-detail-panel" class="occasion-detail-panel" hidden aria-live="polite"></div>
+    </section>
+
+    <section id="plan-my-table" class="plan-table-section" aria-labelledby="plan-table-heading">
+      <div class="section-intro-head">
+        <div>
+          <p class="eyebrow">Real-Price Table Budget Builder</p>
+          <h2 id="plan-table-heading">Plan My <span>Table</span></h2>
         </div>
-        <div class="q-ans">
-          <div>
-            <picture>
-              <source type="image/webp" srcset="/src/assets/optimized/pillar-ai-sm.webp 140w, /src/assets/optimized/pillar-ai.webp 220w" sizes="60px">
-              <img src="/src/assets/optimized/pillar-ai.png" alt="3D culinary cloche and AI concierge sparkles" width="220" height="166" loading="lazy" decoding="async">
-            </picture>
+        <p class="section-intro-copy">Set your group size, ₹ budget, dietary focus, and dining occasion to build an exact, live-priced table menu ready for one-click ordering—completely independent of chat assistants.</p>
+      </div>
+
+      <div class="plan-table-workspace">
+        <form id="plan-table-form" class="plan-table-form-card" novalidate>
+          <div class="plan-form-header">
+            <h3>Table Preferences</h3>
+            <span class="plan-live-note">Uses current live INR menu prices</span>
           </div>
-          <div>
-            <h4>AI Concierge &amp; Visual Dish Search</h4>
-            <p>Snap or upload a photo of any craving, or ask our Gemini Food Concierge for tailored pairings.</p>
+
+          <div class="plan-form-grid">
+            <div class="plan-field">
+              <label for="plan-group-size">Group Size (Guests)</label>
+              <input type="number" id="plan-group-size" name="groupSize" min="1" max="20" value="2" required>
+            </div>
+
+            <div class="plan-field">
+              <label for="plan-occasion">Occasion</label>
+              <select id="plan-occasion" name="occasion">
+                <option value="coffee-catchup">Coffee Catch-up</option>
+                <option value="quick-lunch">Quick Lunch</option>
+                <option value="family-dinner">Family Dinner</option>
+                <option value="birthday-gathering">Birthday Gathering</option>
+              </select>
+            </div>
+
+            <div class="plan-field">
+              <label for="plan-budget">Budget Amount (₹ INR)</label>
+              <input type="number" id="plan-budget" name="budget" min="150" max="50000" step="10" value="900" required>
+            </div>
+
+            <div class="plan-field">
+              <span class="plan-label-caption">Budget Mode</span>
+              <div class="plan-mode-switch" role="group" aria-label="Budget calculation mode">
+                <button type="button" class="plan-mode-btn active" data-budget-mode="total" aria-pressed="true">Total Table</button>
+                <button type="button" class="plan-mode-btn" data-budget-mode="per_person" aria-pressed="false">Per Guest</button>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="q-ans">
-          <div>
-            <picture>
-              <source type="image/webp" srcset="/src/assets/optimized/pillar-rewards-sm.webp 140w, /src/assets/optimized/pillar-rewards.webp 220w" sizes="60px">
-              <img src="/src/assets/optimized/pillar-rewards.png" alt="3D golden loyalty crown and gift box" width="220" height="142" loading="lazy" decoding="async">
-            </picture>
+
+          <div class="plan-field">
+            <label for="plan-dietary">Dietary Preference</label>
+            <select id="plan-dietary" name="dietary">
+              <option value="All">All Preferences (Chef Balance)</option>
+              <option value="Veg Only">Veg Only</option>
+              <option value="Vegan">Vegan</option>
+              <option value="Gluten-Free">Gluten-Free</option>
+              <option value="High-Protein">High-Protein</option>
+              <option value="Spicy">Spicy</option>
+            </select>
           </div>
-          <div>
-            <h4>Live Order Tracking &amp; Rewards</h4>
-            <p>Earn loyalty points on every order and review, redeemable seamlessly at checkout.</p>
+
+          <div class="plan-form-actions">
+            <button type="submit" class="btn-forest" id="plan-table-submit-btn">
+              <i class="fa-solid fa-utensils" aria-hidden="true"></i> Build Table Plan
+            </button>
+            <span id="plan-table-status" class="form-status" aria-live="polite"></span>
           </div>
-        </div>
+        </form>
+
+        <div id="plan-table-results" class="plan-results-card" aria-live="polite"></div>
       </div>
     </section>
 
@@ -274,7 +416,7 @@
       <div class="dsgn"></div>
     </section>
 
-    <section class="cafe-collection-section reveal-on-scroll" id="coffee-croissant-collection" aria-labelledby="cafe-collection-heading">
+    <section class="cafe-collection-section" id="coffee-croissant-collection" aria-labelledby="cafe-collection-heading">
       <div class="cafe-collection-header">
         <div>
           <p class="eyebrow">Artisanal Roastery &amp; Viennoiserie</p>
@@ -289,7 +431,58 @@
       <div id="coffee-croissant-sections" class="cafe-sections-stack" aria-live="polite"></div>
     </section>
 
-    <section class="catalog-section reveal-on-scroll" id="interactive-menu" aria-labelledby="catalog-heading">
+    <section
+      id="roastery-3d-showcase"
+      class="scene-3d-slide scene-3d-secondary"
+      data-active-mood="morning"
+      data-pour-active="true"
+      data-dock-open="true"
+      aria-labelledby="roastery-3d-title"
+    >
+      <div
+        id="roastery-3d-canvas-mount"
+        class="scene-3d-canvas-mount"
+        data-testid="roastery-3d-canvas"
+      ></div>
+
+      <div class="scene-3d-hud-top">
+        <div class="scene-3d-hud-inner">
+          <p class="scene-3d-eyebrow" id="roastery-3d-eyebrow">Kinetic Roastery Sculpture · First Pour</p>
+          <h2 id="roastery-3d-title">Zero-Gravity Pour-Over &amp; Malabar Bean Orrery</h2>
+          <p class="scene-3d-subtitle" id="roastery-3d-subtitle">Hand-beaten brass V60 arch pouring warm bloom droplets through orbiting single-origin beans.</p>
+          <p class="scene-3d-part-caption" id="roastery-3d-caption" aria-live="polite">Copper Kettle · Borosilicate V60 Cone · Brass Arch · Reflecting Basin</p>
+        </div>
+        <span class="scene-3d-hint">Drag to orbit · Click any sculpture · H hides controls</span>
+      </div>
+
+      <div class="scene-3d-dock-wrap" id="roastery-3d-dock-wrap">
+        <button
+          type="button"
+          id="roastery-3d-dock-toggle"
+          class="scene-3d-dock-toggle"
+          aria-expanded="true"
+          aria-controls="roastery-3d-dock"
+        >
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          <span>Hide Controls</span>
+        </button>
+
+        <div class="scene-3d-dock" id="roastery-3d-dock" role="toolbar" aria-label="Roastery 3D sculpture controls">
+          <div class="scene-3d-dock-group" role="group" aria-label="Roastery lighting moods">
+            <button type="button" class="scene-3d-cam-btn is-active" data-roastery-mood="morning" aria-pressed="true">Morning Sun</button>
+            <button type="button" class="scene-3d-cam-btn" data-roastery-mood="golden" aria-pressed="false">Golden Hour</button>
+            <button type="button" class="scene-3d-cam-btn" data-roastery-mood="twilight" aria-pressed="false">Twilight Dusk</button>
+          </div>
+          <div class="scene-3d-dock-divider" aria-hidden="true"></div>
+          <div class="scene-3d-dock-group">
+            <button type="button" id="roastery-pour-toggle" class="scene-3d-cam-btn is-active" aria-pressed="true">Pour Stream</button>
+            <button type="button" id="roastery-orbit-toggle" class="scene-3d-cam-btn is-active" aria-pressed="true">Bean Orbit</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="catalog-section" id="interactive-menu" aria-labelledby="catalog-heading">
       <div id="table-session-banner" class="table-session-banner" hidden role="status" aria-live="polite"></div>
       <div class="catalog-header">
         <div>
@@ -561,6 +754,70 @@
       <div class="new-food-dots" id="new-food-dots" role="tablist" aria-label="New food items slides"></div>
     </section>
 
+    <section id="dish-stories" class="dish-stories-section" aria-labelledby="dish-stories-heading">
+      <div class="dish-stories-inner">
+        <div class="section-intro-head is-dark">
+          <div>
+            <p class="eyebrow">Kitchen Chronicles &amp; Provenance</p>
+            <h2 id="dish-stories-heading">The Story Behind <span>Your Plate</span></h2>
+          </div>
+          <p class="section-intro-copy">Approved culinary notes from our Navrangpura roastery, griddle, and pastry bench—paired with live menu pricing and direct dish details.</p>
+        </div>
+        <div id="dish-stories-grid" class="dish-stories-grid" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="main-slide1 reveal-on-scroll" id="about-us">
+      <div class="food-img">
+        <picture>
+          <source type="image/avif" srcset="/src/assets/optimized/community-dining-sm.avif 520w, /src/assets/optimized/community-dining.avif 960w" sizes="(max-width: 600px) 92vw, 480px">
+          <source type="image/webp" srcset="/src/assets/optimized/community-dining-sm.webp 520w, /src/assets/optimized/community-dining.webp 960w" sizes="(max-width: 600px) 92vw, 480px">
+          <img src="/src/assets/optimized/community-dining.jpg" alt="Children, teens, parents, and seniors enjoying family dining together at Pier 25" width="960" height="717" loading="lazy" decoding="async">
+        </picture>
+      </div>
+      <div class="question">
+        <div>
+          <h2>Why Guests Choose <span>Pier 25</span></h2>
+        </div>
+        <div class="q-ans">
+          <div>
+            <picture>
+              <source type="image/webp" srcset="/src/assets/optimized/pillar-ingredients-sm.webp 140w, /src/assets/optimized/pillar-ingredients.webp 220w" sizes="60px">
+              <img src="/src/assets/optimized/pillar-ingredients.png" alt="Fresh 3D produce, whole spices, and coffee beans" width="220" height="218" loading="lazy" decoding="async">
+            </picture>
+          </div>
+          <div>
+            <h4>Curated Farm-Fresh Ingredients</h4>
+            <p>Every wrap, dosa, burger, and sizzler is cooked to order with whole spices and zero shortcuts.</p>
+          </div>
+        </div>
+        <div class="q-ans">
+          <div>
+            <picture>
+              <source type="image/webp" srcset="/src/assets/optimized/pillar-ai-sm.webp 140w, /src/assets/optimized/pillar-ai.webp 220w" sizes="60px">
+              <img src="/src/assets/optimized/pillar-ai.png" alt="3D culinary cloche and AI concierge sparkles" width="220" height="166" loading="lazy" decoding="async">
+            </picture>
+          </div>
+          <div>
+            <h4>AI Concierge &amp; Visual Dish Search</h4>
+            <p>Snap or upload a photo of any craving, or ask our Gemini Food Concierge for tailored pairings.</p>
+          </div>
+        </div>
+        <div class="q-ans">
+          <div>
+            <picture>
+              <source type="image/webp" srcset="/src/assets/optimized/pillar-rewards-sm.webp 140w, /src/assets/optimized/pillar-rewards.webp 220w" sizes="60px">
+              <img src="/src/assets/optimized/pillar-rewards.png" alt="3D golden loyalty crown and gift box" width="220" height="142" loading="lazy" decoding="async">
+            </picture>
+          </div>
+          <div>
+            <h4>Live Order Tracking &amp; Rewards</h4>
+            <p>Earn loyalty points on every order and review, redeemable seamlessly at checkout.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="main-slide4 reveal-on-scroll" id="reviews-section">
       <div class="chef-feed">
         <h2>Guest <span>Reviews &amp; Rewards</span></h2>
@@ -612,9 +869,9 @@
     <section id="elite-guests" class="elite-guests-section reveal-on-scroll" aria-labelledby="elite-guests-heading">
       <div class="elite-guests-header">
         <div>
-          <p class="eyebrow">Pier 25 Loyalty Circle · Live CRM Standings</p>
+          <p class="eyebrow">Pier 25 Loyalty Circle · Opt-In Public Standings</p>
           <h2 id="elite-guests-heading">Elite <span>Guests</span></h2>
-          <p class="elite-guests-lead">Celebrating our most loyal diners ranked by total loyalty points earned across online orders, café visits, and verified guest reviews.</p>
+          <p class="elite-guests-lead">Celebrating opted-in loyalty circle guests shown only by public alias or masked initials—personal contact details and order counts stay private.</p>
         </div>
         <div class="elite-crm-summary" aria-label="Loyalty club totals">
           <div class="elite-stat">
@@ -642,6 +899,59 @@
           <p id="elite-user-bar-copy">Earn 50 welcome points on signup, 10% back in points on every order, and +15 bonus points per verified review.</p>
         </div>
         <button type="button" id="elite-guests-cta-btn" class="btn-forest">Sign In to Earn Points</button>
+      </div>
+    </section>
+
+    <section
+      id="courtyard-3d-pavilion"
+      class="scene-3d-slide scene-3d-secondary"
+      data-active-zone="courtyard"
+      data-atmosphere="twilight"
+      data-dock-open="true"
+      aria-labelledby="pavilion-3d-title"
+    >
+      <div
+        id="pavilion-3d-canvas-mount"
+        class="scene-3d-canvas-mount"
+        data-testid="pavilion-3d-canvas"
+      ></div>
+
+      <div class="scene-3d-hud-top">
+        <div class="scene-3d-hud-inner">
+          <p class="scene-3d-eyebrow" id="pavilion-3d-eyebrow">Interactive 3D Seating Preview · Zone 1 of 3</p>
+          <h2 id="pavilion-3d-title">Open-Air Garden Courtyard Table</h2>
+          <p class="scene-3d-subtitle" id="pavilion-3d-subtitle">Intimate sandstone 2-top framed by heritage arches, terracotta olive trees &amp; overhead string lights.</p>
+          <p class="scene-3d-part-caption" id="pavilion-3d-caption" aria-live="polite">Open-Air Courtyard · 2 Guests · Under Festoon Lights</p>
+        </div>
+        <span class="scene-3d-hint">Click any table in 3D to preview seating · Drag to orbit</span>
+      </div>
+
+      <div class="scene-3d-dock-wrap" id="pavilion-3d-dock-wrap">
+        <button
+          type="button"
+          id="pavilion-3d-dock-toggle"
+          class="scene-3d-dock-toggle"
+          aria-expanded="true"
+          aria-controls="pavilion-3d-dock"
+        >
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          <span>Hide Controls</span>
+        </button>
+
+        <div class="scene-3d-dock" id="pavilion-3d-dock" role="toolbar" aria-label="3D seating pavilion controls">
+          <div class="scene-3d-dock-group" role="group" aria-label="Courtyard seating zones">
+            <button type="button" class="scene-3d-cam-btn is-active" data-pavilion-zone="courtyard" aria-pressed="true">Garden 2-Top</button>
+            <button type="button" class="scene-3d-cam-btn" data-pavilion-zone="booth" aria-pressed="false">Brass Booth 4-Top</button>
+            <button type="button" class="scene-3d-cam-btn" data-pavilion-zone="family" aria-pressed="false">Family 6-Top</button>
+          </div>
+          <div class="scene-3d-dock-divider" aria-hidden="true"></div>
+          <div class="scene-3d-dock-group" role="group" aria-label="Pavilion atmosphere lighting">
+            <button type="button" class="scene-3d-cam-btn is-active" data-pavilion-atmo="twilight" aria-pressed="true">Twilight</button>
+            <button type="button" class="scene-3d-cam-btn" data-pavilion-atmo="candlelight" aria-pressed="false">Candlelight</button>
+          </div>
+          <div class="scene-3d-dock-divider" aria-hidden="true"></div>
+          <button type="button" id="pavilion-3d-reserve-btn" class="scene-3d-order-btn">Reserve This Table</button>
+        </div>
       </div>
     </section>
 
@@ -710,6 +1020,51 @@
           <h3>Your Reservations</h3>
           <ul id="booking-list" class="booking-list"></ul>
         </div>
+        <div class="enquiry-card-block" id="enquiry-section">
+          <div class="enquiry-head">
+            <div>
+              <p class="eyebrow">Private Dining &amp; Automated AI Concierge</p>
+              <h3>Special Event or Dietary Enquiry</h3>
+            </div>
+            <p class="enquiry-sub">Ask about group platters, corporate coffee events, or allergies and receive an instant menu-grounded reply while our team follows up.</p>
+          </div>
+          <form id="enquiry-form" class="enquiry-form">
+            <div class="booking-grid">
+              <div class="booking-field">
+                <label for="enquiry-name">Name</label>
+                <input type="text" id="enquiry-name" placeholder="Your name" required>
+              </div>
+              <div class="booking-field">
+                <label for="enquiry-email">Email</label>
+                <input type="email" id="enquiry-email" placeholder="you@example.com" required>
+              </div>
+              <div class="booking-field">
+                <label for="enquiry-topic">Topic</label>
+                <select id="enquiry-topic">
+                  <option value="Private Dining & Celebrations">Private Dining &amp; Celebrations</option>
+                  <option value="Corporate Coffee & Catering">Corporate Coffee &amp; Catering</option>
+                  <option value="Dietary & Allergen Question">Dietary &amp; Allergen Question</option>
+                  <option value="Order & Payment Support">Order &amp; Payment Support</option>
+                </select>
+              </div>
+              <div class="booking-field">
+                <label for="enquiry-party-size">Est. Guests (Optional)</label>
+                <input type="number" id="enquiry-party-size" min="1" max="80" placeholder="12">
+              </div>
+            </div>
+            <div class="booking-field enquiry-message-field">
+              <label for="enquiry-message">Enquiry Details</label>
+              <textarea id="enquiry-message" rows="2" placeholder="Tell us your preferred date, dish preferences, or celebration details..." required></textarea>
+            </div>
+            <div class="booking-actions">
+              <button type="submit" id="enquiry-submit-btn" class="btn-forest">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> Send Enquiry &amp; Get Instant Reply
+              </button>
+              <span id="enquiry-status" class="form-status" aria-live="polite"></span>
+            </div>
+          </form>
+          <div id="enquiry-response-box" class="enquiry-response-box" hidden aria-live="polite"></div>
+        </div>
       </div>
     </section>
 
@@ -732,23 +1087,22 @@
     <div class="footer-1">
       <div class="logo">
         <span class="logo-wordmark">Pier 25</span>
-        <span class="logo-sub">DineFlow AI</span>
       </div>
       <address>
         <p>Email: krishnaladva25@gmail.com</p>
-        <p>25 Heritage Courtyard, Ahmedabad, India</p>
-        <p>Open Daily · 10:00 AM – 11:00 PM</p>
+        <p>25 Heritage Courtyard, Navrangpura, Ahmedabad</p>
+        <p>Open Daily · 08:00 AM – 11:00 PM</p>
       </address>
     </div>
     <div class="footer-2">
       <div class="footer-links">
-        <a href="#food-menu">Menu</a> ·
+        <a href="#interactive-menu">Menu</a> ·
         <a href="#new-food-items">New Arrivals</a> ·
         <a href="#elite-guests">Elite Guests</a> ·
         <a href="#book-table">Reservations</a> ·
         <button type="button" class="text-link-btn" id="footer-owner-link">Owner Studio</button>
       </div>
-      <h2>Powered by <em>Pier 25 DineFlow AI</em></h2>
+      <h2>Crafted by <em>Pier 25</em></h2>
     </div>
   </footer>
 
@@ -790,7 +1144,7 @@
             </select>
           </label>
           <label>Guest Name <input type="text" id="checkout-name" placeholder="Full name" required></label>
-          <label>Phone <input type="tel" id="checkout-phone" placeholder="+91 98..." required></label>
+          <label>Payer Mobile Number (Payment alert sent to this number &amp; Owner Studio) <input type="tel" id="checkout-phone" placeholder="+91 98..." required></label>
           <label id="checkout-address-group">Delivery Address
             <input type="text" id="checkout-address" placeholder="Street, apartment, landmark">
           </label>
@@ -810,23 +1164,17 @@
         <div class="checkout-section">
           <label>Payment Method
             <select id="checkout-payment-method">
-              <option value="card">Credit / Debit Card</option>
-              <option value="upi">UPI Instant Pay</option>
+              <option value="razorpay">Pay Online · UPI &amp; Wallets (Razorpay)</option>
+              <option value="razorpay_card">Pay by Credit / Debit Card (Razorpay)</option>
+              <option value="razorpay_netbanking">Pay by Net-Banking (Razorpay)</option>
               <option value="cash_on_delivery">Pay on Delivery / Table</option>
             </select>
           </label>
-          <div id="payment-card-fields" class="payment-grid">
-            <input type="text" id="checkout-card-number" placeholder="Card number (16 digits)" inputmode="numeric">
-            <input type="text" id="checkout-card-expiry" placeholder="MM/YY">
-            <input type="text" id="checkout-card-cvv" placeholder="CVV" inputmode="numeric">
-          </div>
-          <div id="payment-upi-fields" hidden>
-            <input type="text" id="checkout-upi-id" placeholder="yourname@okbank">
-          </div>
+          <div id="checkout-payment-badge" class="checkout-payment-badge" hidden></div>
         </div>
 
         <div id="checkout-summary" class="checkout-summary"></div>
-        <button type="submit" class="btn-forest btn-full">Verify Payment &amp; Place Order</button>
+        <button type="submit" id="checkout-submit-btn" class="btn-forest btn-full">Pay with Razorpay</button>
       </form>
       <p id="checkout-status" class="form-status" aria-live="polite"></p>
 
@@ -849,12 +1197,14 @@
     </div>
     <div class="ai-tabs" role="tablist">
       <button type="button" class="ai-tab-btn active" data-ai-tab="chat" role="tab" aria-selected="true">Concierge Chat</button>
+      <button type="button" class="ai-tab-btn" data-ai-tab="voice" role="tab" aria-selected="false"><i class="fa-solid fa-microphone-lines" aria-hidden="true"></i> Live Voice</button>
       <button type="button" class="ai-tab-btn" data-ai-tab="recommend" role="tab" aria-selected="false">For You</button>
       <button type="button" class="ai-tab-btn" data-ai-tab="visual" role="tab" aria-selected="false">Visual Search</button>
     </div>
     <div class="drawer-body">
       <div data-ai-panel="chat">
         <div class="ai-quick-prompts">
+          <button type="button" class="btn-outline-sm" id="chat-switch-voice-btn"><i class="fa-solid fa-microphone-lines" aria-hidden="true"></i> Talk Live</button>
           <button type="button" class="btn-outline-sm" data-ai-prompt="Pair a bestselling coffee with a flaky croissant.">Coffee + Croissant Pairing</button>
           <button type="button" class="btn-outline-sm" data-ai-prompt="Suggest a high-protein vegetarian dinner under ₹500.">High-Protein Veg Dinner</button>
           <button type="button" class="btn-outline-sm" data-ai-prompt="Build a 2-person meal under ₹800.">2-Person Meal under ₹800</button>
@@ -868,6 +1218,89 @@
           <input type="text" id="ai-chat-input" placeholder="Ask about coffees, croissants, spice, pairings..." required>
           <button type="submit" class="btn-forest">Send</button>
         </form>
+      </div>
+
+      <div data-ai-panel="voice" hidden>
+        <div class="live-voice-card" id="live-voice-card">
+          <div class="live-voice-lang-bar" role="group" aria-label="Choose concierge language">
+            <span class="live-voice-lang-label" id="live-voice-lang-label">Language</span>
+            <div class="live-voice-lang-pills">
+              <button type="button" class="live-voice-lang-btn active" data-voice-lang="en" aria-pressed="true" lang="en">English</button>
+              <button type="button" class="live-voice-lang-btn" data-voice-lang="hi" aria-pressed="false" lang="hi">हिन्दी</button>
+              <button type="button" class="live-voice-lang-btn" data-voice-lang="gu" aria-pressed="false" lang="gu">ગુજરાતી</button>
+            </div>
+          </div>
+
+          <div class="live-voice-head">
+            <div>
+              <p class="eyebrow" id="live-voice-eyebrow">Pier 25 AI Food Concierge · Live Voice &amp; Text</p>
+              <h4 id="live-voice-title">Talk with Pier 25 AI Food Concierge</h4>
+            </div>
+            <label class="live-voice-select-wrap" for="live-voice-select">
+              <span id="live-voice-voice-label">Voice</span>
+              <select id="live-voice-select" aria-label="Select concierge voice">
+                <option value="Zephyr" selected>Zephyr (Warm)</option>
+                <option value="Kore">Kore (Crisp)</option>
+                <option value="Puck">Puck (Upbeat)</option>
+                <option value="Charon">Charon (Deep)</option>
+                <option value="Fenrir">Fenrir (Rich)</option>
+              </select>
+            </label>
+          </div>
+
+          <p class="live-voice-copy" id="live-voice-welcome-copy">
+            Welcome to Pier 25! Good food starts with a little conversation. Tell me what you’re craving, and let’s find something you’ll love. I’m your Pier 25 AI Food Concierge.
+          </p>
+
+          <p class="live-voice-privacy-note" id="live-voice-privacy-note">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            <span>Your voice is sent to our AI provider to respond. Pier 25 does not save audio or transcripts by default.</span>
+          </p>
+
+          <div class="live-voice-status-row">
+            <span id="live-voice-state-badge" class="live-voice-state-badge is-idle" data-voice-state="idle">
+              <i class="fa-solid fa-circle-dot" aria-hidden="true"></i>
+              <span id="live-voice-state-label">Ready</span>
+            </span>
+            <div id="live-voice-visualizer" class="live-voice-visualizer" data-voice-state="idle" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+
+          <p id="live-voice-status" class="form-status info" aria-live="polite" aria-atomic="true">
+            Ready — choose your language above and tap Start Voice, or type your question below anytime.
+          </p>
+
+          <div class="live-voice-controls">
+            <button type="button" id="live-voice-start-btn" class="btn-forest btn-full live-voice-btn">
+              <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i> <span>Start Voice</span>
+            </button>
+            <button type="button" id="live-voice-mute-btn" class="btn-outline-sm live-voice-btn" hidden aria-pressed="false">
+              <i class="fa-solid fa-microphone" aria-hidden="true"></i> <span>Mute Microphone</span>
+            </button>
+            <button type="button" id="live-voice-stop-btn" class="btn-outline-sm is-danger live-voice-btn" hidden>
+              <i class="fa-solid fa-phone-slash" aria-hidden="true"></i> <span>Stop Conversation</span>
+            </button>
+          </div>
+
+          <div id="live-voice-quick-prompts" class="live-voice-quick-prompts" aria-label="Sample questions"></div>
+
+          <form id="live-voice-text-form" class="ai-chat-form live-voice-text-form">
+            <input type="text" id="live-voice-text-input" placeholder="Type your question here (e.g. compare two dishes or filter under ₹300)..." aria-label="Type a question for Pier 25 AI Food Concierge">
+            <button type="submit" id="live-voice-text-send" class="btn-gold-sm">Send</button>
+          </form>
+        </div>
+
+        <div id="live-voice-actions-host" class="live-voice-actions-host" hidden></div>
+
+        <div id="live-voice-sr-announce" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+        <div id="live-voice-transcript" class="ai-chat-messages live-voice-transcript" role="log" aria-label="Live voice and text conversation">
+          <div class="ai-msg ai-msg-assistant" data-welcome-bubble="true">
+            <strong class="live-transcript-role">Pier 25 AI Concierge</strong>
+            <p>Welcome to Pier 25! Good food starts with a little conversation. Tell me what you’re craving, and let’s find something you’ll love. I’m your Pier 25 AI Food Concierge.</p>
+          </div>
+        </div>
       </div>
 
       <div data-ai-panel="recommend" hidden>
@@ -908,20 +1341,25 @@
 
         <hr class="owner-divider">
 
-        <form id="ai-visual-form" class="checkout-form">
-          <label>Or Upload a Food Photo to Identify &amp; Match Menu
-            <input type="file" id="ai-visual-file" accept="image/png,image/jpeg,image/webp">
+        <form id="ai-visual-form" class="checkout-form" novalidate>
+          <label for="ai-visual-file">Upload a Food Photo to Find Possible Menu Matches
+            <input type="file" id="ai-visual-file" accept="image/jpeg,image/png,image/webp">
           </label>
+          <p class="visual-upload-hint">JPEG, PNG, or WebP up to 5 MB. Photos preview locally first and upload only when you click <strong>Analyse Photo</strong> — never saved afterward.</p>
           <div class="visual-samples">
-            <span>Test with dish photo:</span>
+            <span>Or preview a dish photo:</span>
             <button type="button" class="btn-outline-sm" data-visual-sample="/src/assets/optimized/paneer-sizzler.jpg">Sizzler</button>
             <button type="button" class="btn-outline-sm" data-visual-sample="/src/assets/optimized/masala-dosa.jpg">Dosa</button>
             <button type="button" class="btn-outline-sm" data-visual-sample="/src/assets/optimized/cheese-burger.jpg">Burger</button>
           </div>
           <div id="ai-visual-preview" class="ai-visual-preview" hidden></div>
-          <button type="submit" class="btn-forest btn-full">Analyze Image with Gemini Vision</button>
+          <p id="ai-visual-status" class="form-status" aria-live="polite"></p>
+          <div class="visual-form-actions">
+            <button type="submit" id="ai-visual-analyze-btn" class="btn-forest" disabled>Analyse Photo</button>
+            <button type="button" id="ai-visual-clear-btn" class="btn-outline-sm" hidden>Clear Photo</button>
+          </div>
         </form>
-        <div id="ai-visual-results" class="ai-results-stack"></div>
+        <div id="ai-visual-results" class="ai-results-stack" aria-live="polite"></div>
       </div>
     </div>
   </aside>
@@ -955,11 +1393,16 @@
           <div>
             <h3 id="profile-display-name">Guest</h3>
             <p id="profile-email-role" class="drawer-sub"></p>
+            <span id="profile-auth-provider-badge" class="auth-provider-badge" hidden></span>
           </div>
           <div class="loyalty-pill-box">
             <span>Loyalty Balance</span>
             <strong id="profile-loyalty-pts" class="tabular-nums">0 pts</strong>
           </div>
+        </div>
+        <div id="profile-owner-notice" class="owner-switch-notice" hidden>
+          <p id="profile-owner-notice-text"></p>
+          <button type="button" id="profile-switch-owner-btn" class="btn-gold-sm">Switch to Owner Account</button>
         </div>
         <div class="profile-actions-bar">
           <button type="button" id="profile-open-owner-btn" class="btn-gold-sm" hidden><i class="fa-solid fa-chart-line"></i> Open Owner Dashboard</button>
@@ -972,12 +1415,25 @@
             <label>Dietary Notes <input type="text" id="prof-dietary" placeholder="Vegetarian, mild spice..."></label>
           </div>
           <label>Saved Delivery Address <input type="text" id="prof-address"></label>
+          <div class="profile-privacy-box">
+            <label class="loyalty-check">
+              <input type="checkbox" id="prof-leaderboard-optin">
+              <span>Show my loyalty ranking on public Elite Guests leaderboard</span>
+            </label>
+            <label>Public Nickname / Alias (optional — leave blank to show masked initials)
+              <input type="text" id="prof-leaderboard-alias" maxlength="32" placeholder="e.g. EspressoFan or Priya S.">
+            </label>
+          </div>
           <button type="submit" class="btn-forest">Save Profile</button>
           <span id="profile-save-status" class="inline-status"></span>
         </form>
         <div class="profile-history">
-          <h4>Order History</h4>
+          <h4>Order &amp; Payment History</h4>
           <div id="profile-orders-list" class="profile-orders-list"></div>
+        </div>
+        <div class="profile-history">
+          <h4>Reservations &amp; Service History</h4>
+          <div id="profile-reservations-list" class="profile-orders-list"></div>
         </div>
       </div>
     </div>
@@ -991,18 +1447,28 @@
           <p class="eyebrow">Executive Operations</p>
           <h3 id="owner-dash-title">Pier 25 Owner Studio</h3>
         </div>
-        <button type="button" class="modal-close" id="close-owner-modal" aria-label="Close Owner Dashboard"><i class="fa-solid fa-xmark"></i></button>
+        <div class="owner-header-actions">
+          <button type="button" id="owner-browser-notif-btn" class="btn-outline-sm owner-browser-notif-btn" title="Enable browser push notifications for new online orders and completed payments">
+            <i class="fa-solid fa-bell" aria-hidden="true"></i>
+            <span>Enable Browser Alerts</span>
+          </button>
+          <button type="button" class="modal-close" id="close-owner-modal" aria-label="Close Owner Dashboard"><i class="fa-solid fa-xmark"></i></button>
+        </div>
       </div>
       <div class="owner-tabs" role="tablist">
         <button type="button" class="owner-tab-btn active" data-owner-tab="overview">Revenue &amp; Overview</button>
         <button type="button" class="owner-tab-btn" data-owner-tab="menu">Food Items</button>
-        <button type="button" class="owner-tab-btn" data-owner-tab="orders">Orders</button>
-        <button type="button" class="owner-tab-btn" data-owner-tab="reservations">Reservations</button>
+        <button type="button" class="owner-tab-btn" data-owner-tab="orders">Orders <span id="owner-order-alert-badge" class="owner-tab-badge is-order-alert tabular-nums" hidden>0</span></button>
+        <button type="button" class="owner-tab-btn" data-owner-tab="reservations">Reservations <span id="owner-table-alert-badge" class="owner-tab-badge is-table-checkin tabular-nums" hidden>0</span></button>
         <button type="button" class="owner-tab-btn" data-owner-tab="inventory">Inventory <span id="owner-inv-alert-badge" class="owner-tab-badge tabular-nums" hidden>0</span></button>
         <button type="button" class="owner-tab-btn" data-owner-tab="crm">CRM &amp; Reviews</button>
+        <button type="button" class="owner-tab-btn" data-owner-tab="meal-planner">Meal Planner Settings</button>
+        <button type="button" class="owner-tab-btn" data-owner-tab="occasions">Occasions</button>
+        <button type="button" class="owner-tab-btn" data-owner-tab="dish-stories">Dish Stories</button>
         <button type="button" class="owner-tab-btn" data-owner-tab="ai-studio">AI Studio &amp; Staff</button>
         <button type="button" class="owner-tab-btn" data-owner-tab="tools">Owner Tools</button>
       </div>
+      <div id="owner-checkin-toast-host" class="owner-checkin-toast-host" aria-live="polite" hidden></div>
       <div id="owner-tab-content" class="owner-tab-content"></div>
     </div>
   </div>
@@ -1064,6 +1530,108 @@
       </div>
 
       <p id="qr-scanner-status" class="form-status" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <!-- Printable Payment Receipt Modal -->
+  <div id="receipt-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
+    <div class="modal-card receipt-modal-card">
+      <button type="button" class="modal-close" id="close-receipt-modal" aria-label="Close payment receipt"><i class="fa-solid fa-xmark"></i></button>
+      <div id="receipt-modal-content"></div>
+      <div class="receipt-modal-actions">
+        <button type="button" id="receipt-print-btn" class="btn-forest"><i class="fa-solid fa-print"></i> Print Receipt</button>
+        <button type="button" id="receipt-download-btn" class="btn-outline-sm"><i class="fa-solid fa-download"></i> Download .txt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dish Comparison Selection Tray -->
+  <section id="compare-tray" class="compare-tray" hidden aria-label="Dish comparison selection tray">
+    <div class="compare-tray-inner">
+      <div class="compare-tray-left">
+        <div class="compare-tray-heading">
+          <span class="compare-tray-title"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> Compare Dishes</span>
+          <span id="compare-tray-count" class="compare-tray-count tabular-nums">0/3 selected</span>
+        </div>
+        <div id="compare-tray-chips" class="compare-tray-chips"></div>
+        <p id="compare-tray-message" class="compare-tray-message" role="status" aria-live="polite"></p>
+      </div>
+      <div class="compare-tray-actions">
+        <button type="button" id="compare-tray-clear" class="btn-outline-sm compare-tray-clear-btn">Clear</button>
+        <button type="button" id="compare-tray-open" class="btn-gold-sm compare-tray-open-btn" disabled>Compare Dishes</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Help Me Choose Dish Comparison Modal -->
+  <div id="compare-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="compare-modal-title">
+    <div class="modal-card compare-modal-card">
+      <div class="compare-modal-head">
+        <div>
+          <p class="eyebrow">Verified Menu Comparison</p>
+          <h2 id="compare-modal-title" tabindex="-1">Help Me Choose</h2>
+          <p class="drawer-sub">Compare real ingredients, live ₹ pricing, availability, and verified menu details side by side.</p>
+        </div>
+        <button type="button" class="modal-close" id="close-compare-modal" aria-label="Close Help Me Choose dialog">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div id="compare-modal-alert" class="compare-alert" role="status" aria-live="polite" hidden></div>
+
+      <div id="compare-dishes-grid" class="compare-dishes-grid" aria-live="polite"></div>
+
+      <div id="compare-checkout-rules" class="compare-charges-bar"></div>
+
+      <div class="compare-safety-banner" role="note">
+        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+        <span>For allergies or strict dietary requirements, please confirm ingredients and cross-contact precautions with restaurant staff.</span>
+      </div>
+
+      <section class="compare-preferences-panel" aria-labelledby="compare-pref-heading">
+        <div class="compare-pref-head">
+          <div>
+            <h3 id="compare-pref-heading">Optional Preferences &amp; AI Explanation</h3>
+            <p class="compare-pref-sub">The factual comparison above works anytime without AI. Add optional preferences and click <strong>Help Me Choose</strong> for a tailored breakdown grounded in live menu data.</p>
+          </div>
+          <button type="button" id="compare-modal-clear-btn" class="btn-outline-sm">Clear Selection</button>
+        </div>
+
+        <form id="compare-preferences-form" class="compare-pref-form" novalidate>
+          <div class="compare-pref-grid">
+            <label for="compare-pref-budget">
+              <span>Budget per dish (₹, optional)</span>
+              <input type="number" id="compare-pref-budget" min="1" max="100000" step="1" inputmode="numeric" placeholder="e.g. 300">
+            </label>
+            <label for="compare-pref-spice">
+              <span>Preferred spice level (optional)</span>
+              <select id="compare-pref-spice">
+                <option value="any">Any spice level</option>
+                <option value="mild">Mild</option>
+                <option value="medium">Medium</option>
+                <option value="spicy">Spicy</option>
+              </select>
+            </label>
+            <label for="compare-pref-avoid">
+              <span>Ingredients to avoid (optional, taste filter)</span>
+              <input type="text" id="compare-pref-avoid" maxlength="120" placeholder="e.g. mushrooms, cinnamon">
+              <small class="compare-field-hint">Preference filter only — not an allergy or cross-contact safety guarantee.</small>
+            </label>
+          </div>
+          <label for="compare-pref-question" class="compare-question-label">
+            <span>Ask a quick question (optional, max 160 chars)</span>
+            <input type="text" id="compare-pref-question" maxlength="160" placeholder="e.g. Which is better for a light lunch?">
+          </label>
+          <div class="compare-pref-actions">
+            <button type="submit" id="compare-ai-submit-btn" class="btn-forest">
+              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+              <span>Help Me Choose</span>
+            </button>
+          </div>
+        </form>
+
+        <div id="compare-ai-output" class="compare-ai-output" aria-live="polite"></div>
+      </section>
     </div>
   </div>
 

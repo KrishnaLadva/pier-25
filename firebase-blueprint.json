@@ -7,6 +7,8 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "leaderboardOptIn": { "type": "boolean" },
+        "leaderboardAlias": { "type": "string", "maxLength": 32 },
         "loyaltyPoints": { "type": "integer" },
         "totalLoyaltyEarned": { "type": "integer" },
         "totalOrders": { "type": "integer" },
@@ -79,17 +81,29 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Customer online order linked to a verified user.",
+      "description": "Customer online order linked to a verified user with separate payment and kitchen statuses.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "payerPhone": { "type": "string", "maxLength": 30 },
         "itemCount": { "type": "integer" },
         "total": { "type": "number" },
-        "status": { "type": "string", "enum": ["confirmed", "preparing", "ready", "out_for_delivery", "completed", "cancelled"] },
-        "paymentStatus": { "type": "string", "enum": ["verified", "pending", "refunded"] },
+        "amountPaise": { "type": "integer" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "status": { "type": "string", "enum": ["awaiting_acceptance", "accepted", "preparing", "ready", "completed", "cancelled", "confirmed", "out_for_delivery"] },
+        "kitchenStatus": { "type": "string", "enum": ["awaiting_acceptance", "accepted", "preparing", "ready", "completed", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed", "refund_pending", "refunded", "verified"] },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "paymentChannel": { "type": "string", "enum": ["online", "card", "netbanking", "upi", "wallet", "emi", "paylater", "cash_on_delivery"] },
+        "paymentInstrument": { "type": "string", "maxLength": 80 },
+        "phoneNotifStatus": { "type": "string", "maxLength": 40 },
         "paymentReference": { "type": "string", "maxLength": 80 },
+        "razorpayOrderId": { "type": "string", "maxLength": 80 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 80 },
+        "mode": { "type": "string", "enum": ["test", "live", "offline"] },
         "orderType": { "type": "string", "enum": ["delivery", "pickup", "dine_in"] },
         "tableNumber": { "type": "string", "maxLength": 24 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -136,14 +150,13 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
         "tier": { "type": "string", "enum": ["Grand Reserve", "Gold Circle", "Forest Patron", "Club Guest"] },
         "totalLoyaltyEarned": { "type": "integer" },
         "loyaltyPoints": { "type": "integer" },
-        "totalOrders": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "displayName", "tier", "totalLoyaltyEarned", "loyaltyPoints", "totalOrders", "updatedAt"]
+      "required": ["uid", "displayName", "tier", "totalLoyaltyEarned", "loyaltyPoints", "updatedAt"]
     },
     "InventoryItem": {
       "title": "InventoryItem",
@@ -182,6 +195,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "tableLabel", "zone", "seats", "status", "source", "userId", "guestName", "checkedInAt", "updatedAt"]
+    },
+    "QrScanEvent": {
+      "title": "QrScanEvent",
+      "description": "Mapped unique QR scan event linked to a canonical Pier 25 table ID and owner check-in alert state.",
+      "type": "object",
+      "properties": {
+        "scanId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qrCodeId": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "tableId": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "tableLabel": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "zone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "guestName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source": { "type": "string", "enum": ["qr_scanner", "qr_link", "owner_manual", "dine_in_order"] },
+        "isNewTableCheckIn": { "type": "boolean" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "read": { "type": "boolean" },
+        "scannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scanId", "qrCodeId", "tableId", "tableLabel", "zone", "guestName", "source", "isNewTableCheckIn", "userId", "read", "scannedAt"]
     }
   },
   "firestore": {
@@ -224,6 +256,10 @@
     "/tableSessions/{tableId}": {
       "schema": { "$ref": "#/entities/TableSession" },
       "description": "Active QR table check-ins and live floor plan occupancy state."
+    },
+    "/qrScanEvents/{scanId}": {
+      "schema": { "$ref": "#/entities/QrScanEvent" },
+      "description": "Mapped QR scan-to-table events and live Owner Studio check-in alerts."
     }
   }
 }

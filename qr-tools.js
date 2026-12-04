@@ -1,3 +1,5 @@
+export const PUBLIC_SITE_URL = 'https://ais-pre-kqeeut2cjnzqaq65imjzzy-347087806233.asia-northeast1.run.app';
+
 export const FLOOR_PLAN_TABLES = [
   { id: 'table-01', label: 'Table 01', zone: 'Main Dining', seats: 2, shape: 'round' },
   { id: 'table-02', label: 'Table 02', zone: 'Main Dining', seats: 2, shape: 'round' },
@@ -17,6 +19,11 @@ export const DEFAULT_TABLE_PRESETS = [
   'General Menu',
   ...FLOOR_PLAN_TABLES.map((t) => t.label),
 ];
+
+export function isLoopbackHostname(hostname = '') {
+  const host = String(hostname || '').trim().toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host === '[::1]';
+}
 
 export function normalizeTableLabel(raw) {
   const cleaned = String(raw ?? '')
@@ -58,28 +65,105 @@ export function findFloorPlanTableMeta(rawLabel) {
   };
 }
 
+export function normalizeQrCodeId(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 48);
+}
+
+export function buildTableQrCodeId(tableLabelOrId) {
+  const cleanId = tableLabelToId(tableLabelOrId);
+  if (!cleanId) return '';
+  return `P25-QR-${cleanId.toUpperCase()}`.slice(0, 48);
+}
+
+export const DEFAULT_QR_TABLE_MAPPINGS = FLOOR_PLAN_TABLES.map((t) => ({
+  qrCodeId: buildTableQrCodeId(t.id),
+  tableId: t.id,
+  tableLabel: t.label,
+  zone: t.zone,
+  seats: t.seats,
+  active: true,
+}));
+
+export function resolveQrCodeToTable(rawQrCodeId, mappings = DEFAULT_QR_TABLE_MAPPINGS) {
+  const cleanQrId = normalizeQrCodeId(rawQrCodeId);
+  if (!cleanQrId) return null;
+
+  const list = Array.isArray(mappings) && mappings.length > 0 ? mappings : DEFAULT_QR_TABLE_MAPPINGS;
+  const direct = list.find(
+    (m) => m && m.active !== false && normalizeQrCodeId(m.qrCodeId) === cleanQrId
+  );
+  if (direct) {
+    const meta = findFloorPlanTableMeta(direct.tableLabel || direct.tableId);
+    return {
+      qrCodeId: normalizeQrCodeId(direct.qrCodeId),
+      tableId: direct.tableId || meta?.id || tableLabelToId(direct.tableLabel),
+      tableLabel: meta?.label || direct.tableLabel || direct.tableId,
+      zone: direct.zone || meta?.zone || 'Main Dining',
+      seats: Number(direct.seats || meta?.seats || 4),
+    };
+  }
+
+  if (cleanQrId.startsWith('P25-QR-')) {
+    const suffixSlug = cleanQrId.slice('P25-QR-'.length).toLowerCase();
+    const preset = FLOOR_PLAN_TABLES.find((t) => t.id === suffixSlug);
+    if (preset) {
+      return {
+        qrCodeId: cleanQrId,
+        tableId: preset.id,
+        tableLabel: preset.label,
+        zone: preset.zone,
+        seats: preset.seats,
+      };
+    }
+    const readableLabel = normalizeTableLabel(
+      suffixSlug.replace(/-/g, ' ').replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+    );
+    if (readableLabel) {
+      const meta = findFloorPlanTableMeta(readableLabel);
+      return {
+        qrCodeId: cleanQrId,
+        tableId: meta?.id || tableLabelToId(readableLabel),
+        tableLabel: meta?.label || readableLabel,
+        zone: meta?.zone || 'Custom Seating',
+        seats: meta?.seats || 4,
+      };
+    }
+  }
+
+  return null;
+}
+
 export function sanitizeMenuOrigin(rawOrigin) {
   const candidate = String(rawOrigin || '').trim().replace(/\/+$/, '');
-  if (!candidate) return 'http://localhost:3000';
+  if (!candidate) return PUBLIC_SITE_URL;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (isLoopbackHostname(parsed.hostname)) {
+        return PUBLIC_SITE_URL;
+      }
       return parsed.origin;
     }
   } catch {
-    // Fall through to safe fallback
+    // Fall through to public website URL
   }
-  return 'http://localhost:3000';
+  return PUBLIC_SITE_URL;
 }
 
 export function buildTableMenuUrl({
   origin,
   tableLabel = '',
+  qrCodeId = '',
   orderType = 'dine_in',
   sectionHash = '#interactive-menu',
 } = {}) {
   const baseOrigin = sanitizeMenuOrigin(origin);
   const cleanTable = normalizeTableLabel(tableLabel);
+  const resolvedQrId = cleanTable ? normalizeQrCodeId(qrCodeId) || buildTableQrCodeId(cleanTable) : '';
   const hash = String(sectionHash || '#interactive-menu').startsWith('#')
     ? sectionHash || '#interactive-menu'
     : `#${sectionHash}`;
@@ -87,6 +171,9 @@ export function buildTableMenuUrl({
   const url = new URL(baseOrigin);
   if (cleanTable) {
     url.searchParams.set('table', cleanTable);
+    if (resolvedQrId) {
+      url.searchParams.set('qrId', resolvedQrId);
+    }
     if (orderType && ['dine_in', 'pickup', 'delivery'].includes(orderType)) {
       url.searchParams.set('orderType', orderType);
     }
@@ -95,10 +182,22 @@ export function buildTableMenuUrl({
   return url.toString();
 }
 
-export function parseTableQueryFromSearch(search = '', hash = '') {
+export function parseTableQueryFromSearch(search = '', hash = '', mappings = DEFAULT_QR_TABLE_MAPPINGS) {
   const rawSearch = String(search || '').startsWith('?') ? search.slice(1) : String(search || '');
   const params = new URLSearchParams(rawSearch);
-  const tableLabel = normalizeTableLabel(params.get('table') || '');
+  let tableLabel = normalizeTableLabel(params.get('table') || '');
+  let qrCodeId = normalizeQrCodeId(params.get('qrId') || params.get('qrCodeId') || '');
+
+  if (!tableLabel && qrCodeId) {
+    const mapped = resolveQrCodeToTable(qrCodeId, mappings);
+    if (mapped?.tableLabel) {
+      tableLabel = mapped.tableLabel;
+    }
+  }
+  if (tableLabel && !qrCodeId) {
+    qrCodeId = buildTableQrCodeId(tableLabel);
+  }
+
   const rawOrderType = String(params.get('orderType') || '').trim();
   const orderType = ['dine_in', 'pickup', 'delivery'].includes(rawOrderType)
     ? rawOrderType
@@ -109,12 +208,14 @@ export function parseTableQueryFromSearch(search = '', hash = '') {
   return {
     hasTable: Boolean(tableLabel),
     tableLabel,
+    tableId: tableLabel ? tableLabelToId(tableLabel) : '',
+    qrCodeId,
     orderType,
     openMenu: Boolean(tableLabel) || hash === '#interactive-menu',
   };
 }
 
-export function parseScannedQrPayload(rawText) {
+export function parseScannedQrPayload(rawText, mappings = DEFAULT_QR_TABLE_MAPPINGS) {
   const text = String(rawText || '').trim();
   if (!text) {
     return { valid: false, error: 'QR payload is empty.' };
@@ -123,8 +224,8 @@ export function parseScannedQrPayload(rawText) {
   // Try parsing full URL or relative URL with query parameters
   if (/^https?:\/\//i.test(text) || text.startsWith('/?') || text.startsWith('?')) {
     try {
-      const parsedUrl = new URL(text, 'http://localhost:3000');
-      const queryInfo = parseTableQueryFromSearch(parsedUrl.search, parsedUrl.hash);
+      const parsedUrl = new URL(text, PUBLIC_SITE_URL);
+      const queryInfo = parseTableQueryFromSearch(parsedUrl.search, parsedUrl.hash, mappings);
       if (!queryInfo.hasTable) {
         return {
           valid: false,
@@ -136,6 +237,7 @@ export function parseScannedQrPayload(rawText) {
         valid: true,
         tableLabel: meta ? meta.label : queryInfo.tableLabel,
         tableId: meta ? meta.id : tableLabelToId(queryInfo.tableLabel),
+        qrCodeId: queryInfo.qrCodeId || buildTableQrCodeId(queryInfo.tableLabel),
         zone: meta?.zone || 'Main Dining',
         orderType: 'dine_in',
         raw: text,
@@ -143,6 +245,20 @@ export function parseScannedQrPayload(rawText) {
     } catch {
       return { valid: false, error: 'Unable to parse QR code URL.' };
     }
+  }
+
+  // Try direct unique QR Code ID (e.g. "P25-QR-TABLE-05" or mapped custom QR code)
+  const resolvedQr = resolveQrCodeToTable(text, mappings);
+  if (resolvedQr) {
+    return {
+      valid: true,
+      tableLabel: resolvedQr.tableLabel,
+      tableId: resolvedQr.tableId,
+      qrCodeId: resolvedQr.qrCodeId,
+      zone: resolvedQr.zone,
+      orderType: 'dine_in',
+      raw: text,
+    };
   }
 
   // Try direct pier25 table string (e.g. "Table 05", "Courtyard A1", "Lounge L1", "Patio 12")
@@ -159,6 +275,7 @@ export function parseScannedQrPayload(rawText) {
       valid: true,
       tableLabel: meta ? meta.label : normalized,
       tableId: meta ? meta.id : tableLabelToId(normalized),
+      qrCodeId: buildTableQrCodeId(meta ? meta.id : normalized),
       zone: meta?.zone || 'Main Dining',
       orderType: 'dine_in',
       raw: text,

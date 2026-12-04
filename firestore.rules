@@ -27,7 +27,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedOwner() {
-      return isVerifiedUser() && request.auth.token.email == 'krishnaladva25@gmail.com';
+      return isVerifiedUser() && request.auth.token.email.lower() == 'krishnaladva25@gmail.com';
     }
 
     function isAdmin() {
@@ -40,9 +40,11 @@ service cloud.firestore {
 
     function isValidUserPublic(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'loyaltyPoints', 'totalOrders', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'loyaltyPoints', 'totalLoyaltyEarned', 'totalOrders', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'leaderboardOptIn', 'leaderboardAlias', 'loyaltyPoints', 'totalLoyaltyEarned', 'totalOrders', 'createdAt', 'updatedAt'])
         && data.uid == userId
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('leaderboardOptIn' in data) || data.leaderboardOptIn is bool)
+        && (!('leaderboardAlias' in data) || (data.leaderboardAlias is string && data.leaderboardAlias.size() <= 32))
         && data.loyaltyPoints is int && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000
         && (!('totalLoyaltyEarned' in data) || (data.totalLoyaltyEarned is int && data.totalLoyaltyEarned >= 0 && data.totalLoyaltyEarned <= 1000000))
         && data.totalOrders is int && data.totalOrders >= 0 && data.totalOrders <= 1000000
@@ -112,16 +114,33 @@ service cloud.firestore {
 
     function isValidOrder(data, orderId) {
       return data.keys().hasAll(['id', 'userId', 'customerName', 'itemCount', 'total', 'status', 'paymentStatus', 'orderType', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'userId', 'customerName', 'itemCount', 'total', 'status', 'paymentStatus', 'paymentReference', 'orderType', 'tableNumber', 'deliveryAddress', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'customerName', 'customerPhone', 'payerPhone', 'itemCount', 'total', 'amountPaise', 'currency',
+          'status', 'kitchenStatus', 'paymentStatus', 'paymentMethod', 'paymentChannel', 'paymentInstrument', 'phoneNotifStatus',
+          'paymentReference', 'razorpayOrderId', 'razorpayPaymentId', 'mode',
+          'orderType', 'tableNumber', 'deliveryAddress', 'notes', 'createdAt', 'updatedAt'
+        ])
         && data.id == orderId
         && isValidId(data.userId)
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 30))
+        && (!('payerPhone' in data) || (data.payerPhone is string && data.payerPhone.size() <= 30))
         && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100
         && data.total is number && data.total > 0 && data.total <= 1000000
-        && data.status in ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'completed', 'cancelled']
-        && data.paymentStatus in ['verified', 'pending', 'refunded']
+        && (!('amountPaise' in data) || (data.amountPaise is int && data.amountPaise >= 0 && data.amountPaise <= 100000000))
+        && (!('currency' in data) || (data.currency is string && data.currency.size() <= 8))
+        && data.status in ['awaiting_acceptance', 'accepted', 'preparing', 'ready', 'completed', 'cancelled', 'confirmed', 'out_for_delivery']
+        && (!('kitchenStatus' in data) || data.kitchenStatus in ['awaiting_acceptance', 'accepted', 'preparing', 'ready', 'completed', 'cancelled'])
+        && data.paymentStatus in ['pending', 'paid', 'failed', 'refund_pending', 'refunded', 'verified']
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40))
+        && (!('paymentChannel' in data) || data.paymentChannel in ['online', 'card', 'netbanking', 'upi', 'wallet', 'emi', 'paylater', 'cash_on_delivery'])
+        && (!('paymentInstrument' in data) || (data.paymentInstrument is string && data.paymentInstrument.size() <= 80))
+        && (!('phoneNotifStatus' in data) || (data.phoneNotifStatus is string && data.phoneNotifStatus.size() <= 40))
         && data.orderType in ['delivery', 'pickup', 'dine_in']
         && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 80))
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 80))
+        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 80))
+        && (!('mode' in data) || data.mode in ['test', 'live', 'offline'])
         && (!('tableNumber' in data) || (data.tableNumber is string && data.tableNumber.size() <= 24))
         && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 240))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
@@ -158,14 +177,13 @@ service cloud.firestore {
     }
 
     function isValidEliteGuest(data, guestId) {
-      return data.keys().hasAll(['uid', 'displayName', 'tier', 'totalLoyaltyEarned', 'loyaltyPoints', 'totalOrders', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'tier', 'totalLoyaltyEarned', 'loyaltyPoints', 'totalOrders', 'updatedAt'])
+      return data.keys().hasAll(['uid', 'displayName', 'tier', 'totalLoyaltyEarned', 'loyaltyPoints', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'tier', 'totalLoyaltyEarned', 'loyaltyPoints', 'updatedAt'])
         && data.uid == guestId
-        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
         && data.tier in ['Grand Reserve', 'Gold Circle', 'Forest Patron', 'Club Guest']
         && data.totalLoyaltyEarned is int && data.totalLoyaltyEarned >= 0 && data.totalLoyaltyEarned <= 1000000
         && data.loyaltyPoints is int && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000
-        && data.totalOrders is int && data.totalOrders >= 0 && data.totalOrders <= 1000000
         && data.updatedAt is timestamp;
     }
 
@@ -201,6 +219,22 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidQrScanEvent(data, scanId) {
+      return data.keys().hasAll(['scanId', 'qrCodeId', 'tableId', 'tableLabel', 'zone', 'guestName', 'source', 'isNewTableCheckIn', 'userId', 'read', 'scannedAt'])
+        && data.keys().hasOnly(['scanId', 'qrCodeId', 'tableId', 'tableLabel', 'zone', 'guestName', 'source', 'isNewTableCheckIn', 'userId', 'read', 'scannedAt'])
+        && data.scanId == scanId
+        && data.qrCodeId is string && data.qrCodeId.size() >= 1 && data.qrCodeId.size() <= 48
+        && data.tableId is string && data.tableId.size() >= 1 && data.tableId.size() <= 48
+        && data.tableLabel is string && data.tableLabel.size() >= 1 && data.tableLabel.size() <= 24
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 40
+        && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 80
+        && data.source in ['qr_scanner', 'qr_link', 'owner_manual', 'dine_in_order']
+        && data.isNewTableCheckIn is bool
+        && isValidId(data.userId)
+        && data.read is bool
+        && data.scannedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if false;
@@ -217,7 +251,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'leaderboardOptIn', 'leaderboardAlias', 'updatedAt']))
         );
       allow delete: if false;
 
@@ -274,8 +308,8 @@ service cloud.firestore {
       allow create: if isValidId(orderId) && isVerifiedUser()
         && isValidOrder(incoming(), orderId)
         && incoming().userId == request.auth.uid
-        && incoming().status == 'confirmed'
-        && incoming().paymentStatus in ['verified', 'pending']
+        && incoming().status in ['awaiting_acceptance', 'confirmed']
+        && incoming().paymentStatus in ['pending', 'paid', 'verified']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
@@ -289,9 +323,9 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(existing().userId)
-            && !(existing().status in ['completed', 'cancelled'])
+            && !(existing().status in ['preparing', 'ready', 'completed', 'cancelled'])
             && incoming().status == 'cancelled'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kitchenStatus', 'updatedAt'])
           )
         );
       allow delete: if false;
@@ -347,7 +381,7 @@ service cloud.firestore {
         && isValidEliteGuest(incoming(), guestId)
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'tier', 'totalLoyaltyEarned', 'loyaltyPoints', 'totalOrders', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'tier', 'totalLoyaltyEarned', 'loyaltyPoints', 'updatedAt', 'totalOrders']);
       allow delete: if isValidId(guestId) && isAdmin();
     }
 
@@ -380,6 +414,22 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (isAdmin() || (existing().userId == request.auth.uid && incoming().userId == request.auth.uid));
       allow delete: if isValidId(tableId) && isAdmin();
+    }
+
+    match /qrScanEvents/{scanId} {
+      allow get: if isValidId(scanId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isBootstrappedOwner() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(scanId) && isVerifiedUser()
+        && isValidQrScanEvent(incoming(), scanId)
+        && (isAdmin() || incoming().userId == request.auth.uid)
+        && incoming().read == false
+        && incoming().scannedAt == request.time;
+      allow update: if isValidId(scanId) && isAdmin()
+        && isValidQrScanEvent(incoming(), scanId)
+        && incoming().scanId == existing().scanId
+        && incoming().scannedAt == existing().scannedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(scanId) && isAdmin();
     }
   }
 }

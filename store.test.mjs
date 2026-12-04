@@ -17,7 +17,7 @@ import {
   verifySessionToken,
 } from './backend-store.mjs';
 
-test('seed menu contains unified Coffee, Croissants, and Bakery & Desserts with owner-pending prices', () => {
+test('seed menu contains unified Coffee, Croissants, and Bakery & Desserts with realistic ₹ prices and availability', () => {
   const menu = createSeedMenu();
   const coffees = menu.filter((m) => m.category === 'Coffee');
   const croissants = menu.filter((m) => m.category === 'Croissants');
@@ -28,8 +28,9 @@ test('seed menu contains unified Coffee, Croissants, and Bakery & Desserts with 
   assert.equal(bakery.length, FOOD_TAXONOMY['Bakery & Desserts'].length);
 
   for (const item of [...coffees, ...croissants, ...bakery]) {
-    assert.equal(item.price, null);
-    assert.equal(item.discountPrice, null);
+    assert.equal(typeof item.price, 'number');
+    assert.ok(item.price > 0, `${item.name} should have a positive INR price`);
+    assert.equal(item.available, true);
   }
   assert.equal(menu.find((m) => m.id === 'croissant-chicken')?.dietaryType, 'non-veg');
 });
@@ -60,29 +61,39 @@ test('calculateCartTotals computes authoritative INR subtotal, promo, loyalty, G
   assert.equal(totals.total, 1166.87);
 });
 
-test('calculateCartTotals rejects unpriced coffee items, unknown dishes, and invalid quantities', () => {
+test('calculateCartTotals rejects unpriced draft items, unknown dishes, and invalid quantities', () => {
   const menu = createSeedMenu();
+  const draftItem = {
+    id: 'draft-seasonal-tart',
+    name: 'Draft Seasonal Tart',
+    category: 'Bakery & Desserts',
+    price: null,
+    available: false,
+    stockStatus: 'in_stock',
+  };
   assert.throws(
-    () => calculateCartTotals([{ id: 'coffee-espresso', quantity: 1 }], menu),
+    () => calculateCartTotals([{ id: 'draft-seasonal-tart', quantity: 1 }], [...menu, draftItem]),
     /not been set by the restaurant owner/
   );
   assert.throws(() => calculateCartTotals([{ id: 'unknown-dish', quantity: 1 }], menu), /not found/);
   assert.throws(() => calculateCartTotals([{ id: 'crispy-masala-dosa', quantity: 0 }], menu), /Invalid item quantity/);
 });
 
-test('verifyPaymentSubmission validates card, UPI, and cash on delivery', () => {
-  const card = verifyPaymentSubmission({ method: 'card', cardNumber: '4242 4242 4242 4242', expiry: '12/28', cvv: '123' });
-  assert.equal(card.verified, true);
-  assert.equal(card.paymentStatus, 'verified');
-  assert.match(card.paymentReference, /^CARD-4242-/);
-
-  assert.throws(() => verifyPaymentSubmission({ method: 'card', cardNumber: '123', expiry: '12/28', cvv: '123' }));
-
-  const upi = verifyPaymentSubmission({ method: 'upi', upiId: 'krishna@okbank' });
-  assert.equal(upi.paymentStatus, 'verified');
+test('verifyPaymentSubmission allows cash_on_delivery and rejects unverified browser card/UPI payloads', () => {
+  assert.throws(
+    () => verifyPaymentSubmission({ method: 'card', cardNumber: '4242 4242 4242 4242', expiry: '12/28', cvv: '123' }),
+    /verified through Razorpay Checkout/i
+  );
+  assert.throws(
+    () => verifyPaymentSubmission({ method: 'upi', upiId: 'krishna@okbank' }),
+    /verified through Razorpay Checkout/i
+  );
 
   const cod = verifyPaymentSubmission({ method: 'cash_on_delivery' });
+  assert.equal(cod.verified, true);
+  assert.equal(cod.method, 'cash_on_delivery');
   assert.equal(cod.paymentStatus, 'pending');
+  assert.match(cod.paymentReference, /^COD-/);
 });
 
 test('password hashing and HMAC session tokens verify securely', () => {
@@ -135,11 +146,12 @@ test('RestaurantStore persists owner ₹ price updates, customisation orders, in
       ],
       orderType: 'pickup',
       customerName: 'Maya Guest',
-      payment: { method: 'upi', upiId: 'maya@okaxis' },
+      payment: { method: 'cash_on_delivery' },
     });
 
-    assert.equal(order.status, 'confirmed');
-    assert.equal(order.paymentStatus, 'verified');
+    assert.equal(order.status, 'awaiting_acceptance');
+    assert.equal(order.kitchenStatus, 'awaiting_acceptance');
+    assert.equal(order.paymentStatus, 'pending');
     assert.equal(order.subtotal, 1098 + 150);
     assert.equal(order.items[1].customisationSummary, 'Roast Profile: Single-Origin Fruity');
     assert.ok(updatedCustomer.loyaltyPoints > 50);
@@ -150,6 +162,20 @@ test('RestaurantStore persists owner ₹ price updates, customisation orders, in
     assert.throws(
       () => calculateCartTotals([{ id: 'masala-puff-chai', quantity: 1, pricingMode: 'combo' }], store.data.menuItems),
       /Combo pricing is not available/
+    );
+
+    // Creating a draft item without a price automatically keeps it unavailable until priced
+    const draftTart = await store.upsertMenuItem({
+      name: 'Draft Caramel Tart',
+      category: 'Bakery & Desserts',
+      description: 'Seasonal caramel tart awaiting final kitchen costing.',
+      price: null,
+    });
+    assert.equal(draftTart.price, null);
+    assert.equal(draftTart.available, false);
+    assert.throws(
+      () => calculateCartTotals([{ id: draftTart.id, quantity: 1 }], store.data.menuItems),
+      /not been set by the restaurant owner/
     );
 
     // Stock deducted for linked Paneer Blocks (initial 18 - 2 = 16)
@@ -171,29 +197,32 @@ test('RestaurantStore persists owner ₹ price updates, customisation orders, in
   }
 });
 
-test('RestaurantStore Elite Guests leaderboard ranks by totalLoyaltyEarned without leaking PII and updates on orders', async () => {
+test('RestaurantStore Elite Guests leaderboard is strictly opt-in, shows aliases/initials, and hides PII & order counts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pier25-elite-'));
   try {
     const store = await new RestaurantStore(join(dir, 'store.json')).init();
     const initialBoard = store.getEliteGuestsLeaderboard({ limit: 6 });
     assert.equal(initialBoard.guests.length, 6);
-    assert.equal(initialBoard.guests[0].displayName, 'Ananya Verma');
+    assert.equal(initialBoard.guests[0].displayName, 'Ananya V.');
     assert.equal(initialBoard.guests[0].totalLoyaltyEarned, 1680);
 
-    // Ensure PII fields are completely absent from public leaderboard response
+    // Ensure PII and private activity fields are completely absent from public leaderboard response
     for (const g of initialBoard.guests) {
       assert.equal(g.email, undefined);
       assert.equal(g.phone, undefined);
       assert.equal(g.address, undefined);
+      assert.equal(g.totalOrders, undefined);
+      assert.equal(g.favoriteHighlight, undefined);
     }
 
-    // Register a new high-volume customer and redeem points while keeping cumulative earned intact
+    // Register a new high-volume customer (opt-in defaults to false)
     const vip = await store.registerUser({
       displayName: 'Zara Kapoor',
       email: 'zara.vip@example.com',
       password: 'password123',
     });
     assert.equal(vip.totalLoyaltyEarned, 50);
+    assert.equal(vip.leaderboardOptIn, false);
 
     // High-value order earns > 1800 points (₹19,560 subtotal -> ~1956 points)
     await store.createOrder({
@@ -202,7 +231,7 @@ test('RestaurantStore Elite Guests leaderboard ranks by totalLoyaltyEarned witho
       orderType: 'pickup',
       customerName: 'Zara Kapoor',
       redeemPoints: 50,
-      payment: { method: 'upi', upiId: 'zara@okbank' },
+      payment: { method: 'cash_on_delivery' },
     });
 
     const reviewGuest = await store.findUserById(vip.uid);
@@ -213,11 +242,26 @@ test('RestaurantStore Elite Guests leaderboard ranks by totalLoyaltyEarned witho
       dishId: 'smoky-paneer-sizzler',
     });
 
+    // Still hidden from public leaderboard while leaderboardOptIn === false
+    const privateBoard = store.getEliteGuestsLeaderboard({ limit: 6 });
+    assert.equal(privateBoard.guests.some((g) => g.uid === vip.uid), false);
+    assert.equal(privateBoard.guests[0].displayName, 'Ananya V.');
+
+    // Opt in with blank alias -> masked initials "Z. K."
+    await store.updateProfile(vip.uid, { leaderboardOptIn: true, leaderboardAlias: '' });
+    const maskedBoard = store.getEliteGuestsLeaderboard({ limit: 6 });
+    assert.equal(maskedBoard.guests[0].uid, vip.uid);
+    assert.equal(maskedBoard.guests[0].displayName, 'Z. K.');
+    assert.equal(maskedBoard.guests[0].totalOrders, undefined);
+
+    // Opt in with custom public alias -> "Chef Zara"
+    await store.updateProfile(vip.uid, { leaderboardOptIn: true, leaderboardAlias: 'Chef Zara' });
     const updatedBoard = store.getEliteGuestsLeaderboard({ limit: 6 });
-    assert.equal(updatedBoard.guests[0].displayName, 'Zara Kapoor');
+    assert.equal(updatedBoard.guests[0].displayName, 'Chef Zara');
     assert.ok(updatedBoard.guests[0].totalLoyaltyEarned > 1900);
     assert.equal(updatedBoard.guests[0].tier, 'Grand Reserve');
     assert.equal(updatedBoard.guests[0].email, undefined);
+    assert.equal(updatedBoard.guests[0].totalOrders, undefined);
 
     // Verify automated inventory threshold, acknowledgment, and restock workflows
     const chai = store.data.inventory.find((i) => i.id === 'inv-chai-pastry');
