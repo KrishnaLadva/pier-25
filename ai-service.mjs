@@ -70,7 +70,7 @@ async function generateContentWithTimeout(
   ai,
   params,
   timeoutMs = Number(process.env.GEMINI_TIMEOUT_MS || 25000),
-  { maxTransientRetries = 1 } = {}
+  { maxTransientRetries = 3, baseRetryDelayMs = 700, maxRetryDelayMs = 4000 } = {}
 ) {
   const effectiveTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 25000;
   let attempt = 0;
@@ -94,7 +94,9 @@ async function generateContentWithTimeout(
       const status = Number(err?.status || err?.statusCode || 502);
       if ((status === 503 || status === 429) && attempt < maxTransientRetries) {
         attempt += 1;
-        await new Promise((r) => setTimeout(r, 450 * attempt));
+        const backoffMs = Math.min(baseRetryDelayMs * (2 ** (attempt - 1)), maxRetryDelayMs);
+        const jitteredDelayMs = Math.round(backoffMs * (0.8 + Math.random() * 0.4));
+        await new Promise((r) => setTimeout(r, jitteredDelayMs));
         continue;
       }
       const wrapped = new Error(extractFriendlyAiErrorMessage(err));
